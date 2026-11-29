@@ -3,8 +3,10 @@ package org.jellyfin.mobile
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -19,6 +21,7 @@ import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isInvisible
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -29,6 +32,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.dao.ServerDao
+import org.jellyfin.mobile.databinding.ViewBookshelfConnectionErrorBinding
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.applyDefault
@@ -47,6 +51,7 @@ class BookshelfActivity : AppCompatActivity() {
 
     private lateinit var container: FrameLayout
     private var webView: WebView? = null
+    private var connectionError: ViewBookshelfConnectionErrorBinding? = null
     private var serverLoad: Job? = null
     private var serverId: Long? = null
     private var savedNavigation: Bundle? = null
@@ -127,7 +132,8 @@ class BookshelfActivity : AppCompatActivity() {
     private fun WebView.configureBookshelf(webRoot: String) {
         setBackgroundColor(ContextCompat.getColor(context, R.color.bookshelf_surface))
         // Newer WebViews pass the system bars and cutout to CSS with viewport-fit=cover.
-        if (getWebViewMajorVersion() < Constants.WEB_VIEW_SAFE_AREA_VERSION) {
+        val useNativeWebViewInsets = getWebViewMajorVersion() < Constants.WEB_VIEW_SAFE_AREA_VERSION
+        if (useNativeWebViewInsets) {
             ViewCompat.setOnApplyWindowInsetsListener(container) { frame, insets ->
                 val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 frame.setPadding(safe.left, safe.top, safe.right, safe.bottom)
@@ -150,7 +156,24 @@ class BookshelfActivity : AppCompatActivity() {
         val atDocumentStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         if (atDocumentStart) WebViewCompat.addDocumentStartJavaScript(this, initializeDeviceId, setOf(origin))
         webViewClient = object : WebViewClient() {
+            private var pageLoadFailed = false
+
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (webView !== view) return
+                pageLoadFailed = false
+                connectionError?.retry?.isEnabled = false
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (webView !== view || !request.isForMainFrame) return
+                pageLoadFailed = true
+                showConnectionError(view, useNativeWebViewInsets)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
+                if (webView !== view || pageLoadFailed) return
+                removeConnectionError()
+                view.isInvisible = false
                 if (!atDocumentStart) {
                     view.evaluateJavascript("if ($initializeDeviceId) location.reload()", null)
                 }
@@ -164,6 +187,33 @@ class BookshelfActivity : AppCompatActivity() {
                 return true
             }
         }
+    }
+
+    private fun showConnectionError(view: WebView, containerHandlesInsets: Boolean) {
+        view.isInvisible = true
+        val binding = connectionError ?: ViewBookshelfConnectionErrorBinding.inflate(layoutInflater, container, false).also {
+            connectionError = it
+            ViewCompat.setAccessibilityPaneTitle(it.root, getString(R.string.connection_error_unable_to_reach_sever))
+            if (!containerHandlesInsets) {
+                ViewCompat.setOnApplyWindowInsetsListener(it.root) { errorView, insets ->
+                    val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                    errorView.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                    insets
+                }
+            }
+            it.retry.setOnClickListener { button ->
+                button.isEnabled = false
+                view.reload()
+            }
+            container.addView(it.root)
+            ViewCompat.requestApplyInsets(it.root)
+        }
+        binding.retry.isEnabled = true
+    }
+
+    private fun removeConnectionError() {
+        connectionError?.let { container.removeView(it.root) }
+        connectionError = null
     }
 
     private fun showConnectDialog() {
@@ -197,6 +247,7 @@ class BookshelfActivity : AppCompatActivity() {
     }
 
     private fun releaseWebView() {
+        removeConnectionError()
         webView?.let {
             container.removeView(it)
             it.destroy()
