@@ -2066,6 +2066,7 @@
         const title = language.startsWith('zh')
             ? (/^zh-(tw|hk|mo|hant)(-|$)/.test(language) ? '音量增強' : '音量增强')
             : 'Audio boost';
+        let unregisterMenuItem;
         let pendingSync = false;
 
         function hasActiveProxy() {
@@ -2073,9 +2074,30 @@
         }
 
         function syncMenu() {
-            pendingSync = false;
             const active = hasActiveProxy();
-            // The playback data row identifies the main settings sheet across web versions.
+            const api = window.JellyfinPlayerIntegration;
+            if (api?.version === 1 && typeof api.registerOsdSettingsMenuItem === 'function') {
+                if (active && !unregisterMenuItem) {
+                    unregisterMenuItem = api.registerOsdSettingsMenuItem({
+                        id: 'org.jellyfin.android.audio-boost',
+                        name: title,
+                        icon: 'volume_up',
+                        before: ['stats'],
+                        onSelect: ({ videoElement }) => {
+                            if (videoElement?.isConnected && videoElement._videoProxyState?.isProxied) {
+                                bridge.showVolumeControl();
+                            }
+                        }
+                    });
+                } else if (!active && unregisterMenuItem) {
+                    unregisterMenuItem();
+                    unregisterMenuItem = undefined;
+                }
+                document.querySelectorAll('.videoProxyVolumeMenuItem').forEach(item => item.remove());
+                return;
+            }
+
+            // Older web clients expose the video settings sheet through its playback data row.
             for (const stats of document.querySelectorAll('.actionSheet .actionSheetMenuItem[data-id="stats"]')) {
                 const menu = stats.closest('.actionSheet');
                 const existing = menu.querySelector('.videoProxyVolumeMenuItem');
@@ -2111,13 +2133,17 @@
         function scheduleSync() {
             if (pendingSync) return;
             pendingSync = true;
-            requestAnimationFrame(syncMenu);
+            requestAnimationFrame(() => {
+                pendingSync = false;
+                syncMenu();
+            });
         }
 
         const observer = new MutationObserver(scheduleSync);
         observer.observe(document.documentElement, { childList: true, subtree: true });
-        document.addEventListener('videoproxychange', scheduleSync);
-        window.addEventListener('pageshow', scheduleSync);
+        document.addEventListener('videoproxychange', syncMenu);
+        window.addEventListener('jellyfin-player-integration-ready', syncMenu);
+        window.addEventListener('pageshow', syncMenu);
         syncMenu();
     })();
 
