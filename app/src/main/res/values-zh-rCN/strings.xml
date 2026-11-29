@@ -41,6 +41,8 @@
     <string name="video_player_external">外部播放器</string>
     <string name="video_player_web">网页播放器</string>
     <string name="pref_video_player_type_title">视频播放器类型</string>
+    <string name="pref_web_media_session_title">系统媒体控件</string>
+    <string name="pref_web_media_session_summary">在 Android 通知栏媒体区域和锁屏显示 Jellyfin 网页端的播放进度和控制按钮。</string>
     <string name="available_servers_title">现有服务器</string>
     <string name="choose_server_button_text">选择服务器</string>
     <string name="pref_exoplayer_allow_brightness_volume_gesture">亮度和音量调节手势</string>

@@ -19,6 +19,8 @@
     <string name="video_player_external">外部播放器</string>
     <string name="video_player_web">網頁播放器</string>
     <string name="pref_video_player_type_title">影片播放器類型</string>
+    <string name="pref_web_media_session_title">系統媒體控制項</string>
+    <string name="pref_web_media_session_summary">在 Android 通知欄媒體區域和鎖定畫面顯示 Jellyfin 網頁端的播放進度和控制按鈕。</string>
     <string name="pref_category_video_player">影片播放器</string>
     <string name="pref_category_music_player">音樂播放器</string>
     <string name="activity_name_settings">Jellyfin 設定</string>

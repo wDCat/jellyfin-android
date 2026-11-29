@@ -42,12 +42,14 @@ import org.jellyfin.mobile.player.videoproxy.OverlayTrial
 import org.jellyfin.mobile.settings.SettingsList.Option
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.isPackageInstalled
+import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.koin.android.ext.android.inject
 import com.google.android.material.R as MaterialR
 
 class SettingsFragment : Fragment() {
     private val appPreferences: AppPreferences by inject()
     private val storageManager: StorageManager by inject()
+    private val webappFunctionChannel: WebappFunctionChannel by inject()
     private var settingsList: SettingsList? = null
     private var storageLocationName: CharSequence? = null
 
@@ -135,6 +137,12 @@ class SettingsFragment : Fragment() {
             ),
             selected = { appPreferences.videoPlayerType },
             onSelect = { appPreferences.videoPlayerType = it },
+        )
+        toggle(
+            Constants.PREF_WEB_MEDIA_SESSION,
+            R.string.pref_web_media_session_title,
+            summaryRes = R.string.pref_web_media_session_summary,
+            onChange = { webappFunctionChannel.refreshMediaSession() },
         )
         addIntegratedPlayerSettings()
         addVideoProxySettings()

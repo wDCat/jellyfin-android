@@ -68,11 +68,15 @@ window.NativeShell = {
     },
 
     updateMediaSession(mediaInfo) {
-        window.NativeInterface.updateMediaSession(JSON.stringify(mediaInfo));
+        if (!window.NavigationHelper?.mediaSession) {
+            window.NativeInterface.updateMediaSession(JSON.stringify(mediaInfo));
+        }
     },
 
     hideMediaSession() {
-        window.NativeInterface.hideMediaSession();
+        if (!window.NavigationHelper?.mediaSession) {
+            window.NativeInterface.hideMediaSession();
+        }
     },
 
     updateVolumeLevel(value) {

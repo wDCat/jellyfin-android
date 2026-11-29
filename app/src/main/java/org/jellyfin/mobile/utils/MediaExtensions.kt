@@ -38,19 +38,20 @@ fun JellyfinMediaSource.toMediaMetadata(): MediaMetadata = MediaMetadata.Builder
     putString(MediaMetadata.METADATA_KEY_ART_URI, imageUri.toString())
 }.build()
 
-fun MediaSession.setPlaybackState(playbackState: Int, position: Long, playbackActions: Long) {
+fun MediaSession.setPlaybackState(playbackState: Int, position: Long, playbackActions: Long, playbackRate: Float = 1f) {
     val state = PlaybackState.Builder().apply {
-        setState(playbackState, position, 1.0f)
+        setState(playbackState, position, playbackRate)
         setActions(playbackActions)
     }.build()
     setPlaybackState(state)
 }
 
-fun MediaSession.setPlaybackState(isPlaying: Boolean, position: Long, playbackActions: Long) {
+fun MediaSession.setPlaybackState(isPlaying: Boolean, position: Long, playbackActions: Long, playbackRate: Float) {
     setPlaybackState(
         if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
         position,
         playbackActions,
+        playbackRate,
     )
 }
 

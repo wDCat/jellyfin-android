@@ -147,6 +147,9 @@ class AppPreferences(context: Context) {
     val musicNotificationAlwaysDismissible: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_MUSIC_NOTIFICATION_ALWAYS_DISMISSIBLE, false)
 
+    val webMediaSessionEnabled: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_WEB_MEDIA_SESSION, false)
+
     @VideoPlayerType
     var videoPlayerType: String
         get() = sharedPreferences.getString(Constants.PREF_VIDEO_PLAYER_TYPE, null) ?: VideoPlayerType.WEB_PLAYER

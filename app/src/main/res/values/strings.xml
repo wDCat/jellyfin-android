@@ -95,6 +95,8 @@
     <string name="pref_music_notification_always_dismissible_summary_on">The notification can always be dismissed, even when playing media</string>
     <string name="pref_category_video_player">Video player</string>
     <string name="pref_video_player_type_title">Video player type</string>
+    <string name="pref_web_media_session_title">System media controls</string>
+    <string name="pref_web_media_session_summary">Show playback progress and controls from Jellyfin Web in the Android media panel and on the lock screen.</string>
     <string name="video_player_web">Web player</string>
     <string name="video_player_integrated">Integrated player</string>
     <string name="video_player_external">External player</string>

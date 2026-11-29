@@ -1,8 +1,11 @@
+import { WebMediaSession } from './WebMediaSession.js';
+
 export class NavigationPlugin {
-    constructor({ playbackManager }) {
+    constructor({ events, playbackManager, ServerConnections }) {
         window['NavigationHelper'] = this;
 
         this.playbackManager = playbackManager;
+        this.mediaSession = new WebMediaSession(events, playbackManager, ServerConnections);
     }
 
     goBack() {

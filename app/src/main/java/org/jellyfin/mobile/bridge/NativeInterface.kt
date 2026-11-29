@@ -13,12 +13,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.jellyfin.mobile.BuildConfig
+import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.events.ActivityEvent
 import org.jellyfin.mobile.events.ActivityEventHandler
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
@@ -31,6 +33,7 @@ import org.jellyfin.mobile.utils.Constants.EXTRA_IMAGE_URL
 import org.jellyfin.mobile.utils.Constants.EXTRA_IS_LOCAL_PLAYER
 import org.jellyfin.mobile.utils.Constants.EXTRA_IS_PAUSED
 import org.jellyfin.mobile.utils.Constants.EXTRA_ITEM_ID
+import org.jellyfin.mobile.utils.Constants.EXTRA_PLAYBACK_RATE
 import org.jellyfin.mobile.utils.Constants.EXTRA_PLAYER_ACTION
 import org.jellyfin.mobile.utils.Constants.EXTRA_POSITION
 import org.jellyfin.mobile.utils.Constants.EXTRA_TITLE
@@ -48,6 +51,7 @@ import java.util.UUID
 
 @Suppress("unused")
 class NativeInterface(private val context: Context) : KoinComponent {
+    private val appPreferences: AppPreferences by inject()
     private val activityEventHandler: ActivityEventHandler = get()
     private val remoteVolumeProvider: RemoteVolumeProvider by inject()
     private val deviceProfileBuilder: DeviceProfileBuilder by inject()
@@ -106,7 +110,11 @@ class NativeInterface(private val context: Context) : KoinComponent {
     }
 
     @JavascriptInterface
+    fun isMediaSessionEnabled(): Boolean = appPreferences.webMediaSessionEnabled
+
+    @JavascriptInterface
     fun updateMediaSession(args: String): Boolean {
+        if (!isMediaSessionEnabled()) return false
         val options = try {
             Json.parseToJsonElement(args).jsonObject
         } catch (e: Exception) {
@@ -126,23 +134,36 @@ class NativeInterface(private val context: Context) : KoinComponent {
             putExtra(EXTRA_CAN_SEEK, options[EXTRA_CAN_SEEK]?.jsonPrimitive?.booleanOrNull ?: false)
             putExtra(EXTRA_IS_LOCAL_PLAYER, options[EXTRA_IS_LOCAL_PLAYER]?.jsonPrimitive?.booleanOrNull ?: true)
             putExtra(EXTRA_IS_PAUSED, options[EXTRA_IS_PAUSED]?.jsonPrimitive?.booleanOrNull ?: true)
+            putExtra(EXTRA_PLAYBACK_RATE, options[EXTRA_PLAYBACK_RATE]?.jsonPrimitive?.floatOrNull ?: 1f)
         }
 
-        ContextCompat.startForegroundService(context, intent)
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (e: IllegalStateException) {
+            Timber.d(e, "Could not start the media playback service")
+            return false
+        }
 
-        // We may need to request bluetooth permission to react to bluetooth disconnect events
-        activityEventHandler.emit(ActivityEvent.RequestBluetoothPermission)
+        if (intent.getStringExtra(EXTRA_PLAYER_ACTION) == "playbackstart") {
+            activityEventHandler.emit(ActivityEvent.RequestBluetoothPermission)
+        }
         return true
     }
 
     @JavascriptInterface
     fun hideMediaSession(): Boolean {
+        if (!isMediaSessionEnabled()) return false
         val intent = Intent(context, RemotePlayerService::class.java).apply {
             action = Constants.ACTION_REPORT
             putExtra(EXTRA_PLAYER_ACTION, "playbackstop")
         }
-        context.startService(intent)
-        return true
+        return try {
+            context.startService(intent)
+            true
+        } catch (e: IllegalStateException) {
+            Timber.d(e, "Could not send the media playback stop report")
+            false
+        }
     }
 
     @JavascriptInterface

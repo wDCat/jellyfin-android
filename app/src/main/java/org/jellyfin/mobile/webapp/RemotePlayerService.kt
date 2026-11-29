@@ -11,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.media.AudioAttributes
@@ -49,6 +50,7 @@ import org.jellyfin.mobile.utils.Constants.EXTRA_IMAGE_URL
 import org.jellyfin.mobile.utils.Constants.EXTRA_IS_LOCAL_PLAYER
 import org.jellyfin.mobile.utils.Constants.EXTRA_IS_PAUSED
 import org.jellyfin.mobile.utils.Constants.EXTRA_ITEM_ID
+import org.jellyfin.mobile.utils.Constants.EXTRA_PLAYBACK_RATE
 import org.jellyfin.mobile.utils.Constants.EXTRA_PLAYER_ACTION
 import org.jellyfin.mobile.utils.Constants.EXTRA_POSITION
 import org.jellyfin.mobile.utils.Constants.EXTRA_TITLE
@@ -87,8 +89,16 @@ class RemotePlayerService : Service(), CoroutineScope {
 
     private var mediaSession: MediaSession? = null
     private var mediaController: MediaController? = null
+    private var artworkJob: Job? = null
     private var largeItemIcon: Bitmap? = null
     private var currentItemId: String? = null
+    private var notificationBuilder: Notification.Builder? = null
+
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Constants.PREF_WEB_MEDIA_SESSION && !appPreferences.webMediaSessionEnabled) {
+            onStopped()
+        }
+    }
 
     val playbackState: PlaybackState? get() = mediaSession?.controller?.playbackState
 
@@ -143,6 +153,7 @@ class RemotePlayerService : Service(), CoroutineScope {
 
         // Create notification channel
         createMediaNotificationChannel(notificationManager)
+        appPreferences.registerListener(preferenceListener)
     }
 
     override fun onBind(intent: Intent): IBinder {
@@ -203,183 +214,191 @@ class RemotePlayerService : Service(), CoroutineScope {
 
     @Suppress("ComplexMethod", "LongMethod")
     private fun notify(handledIntent: Intent) {
-        if (handledIntent.getStringExtra(EXTRA_PLAYER_ACTION) == "playbackstop") {
+        if (!appPreferences.webMediaSessionEnabled || handledIntent.getStringExtra(EXTRA_PLAYER_ACTION) == "playbackstop") {
             onStopped()
             return
         }
 
-        launch {
-            val mediaSession = mediaSession!!
+        val mediaSession = mediaSession ?: return
+        val itemId = handledIntent.getStringExtra(EXTRA_ITEM_ID) ?: return
+        val title = handledIntent.getStringExtra(EXTRA_TITLE)
+        val artist = handledIntent.getStringExtra(EXTRA_ARTIST)
+        val album = handledIntent.getStringExtra(EXTRA_ALBUM)
+        val imageUrl = handledIntent.getStringExtra(EXTRA_IMAGE_URL)
+        val position = handledIntent.getLongExtra(EXTRA_POSITION, PlaybackState.PLAYBACK_POSITION_UNKNOWN)
+        val duration = handledIntent.getLongExtra(EXTRA_DURATION, 0)
+        val canSeek = handledIntent.getBooleanExtra(EXTRA_CAN_SEEK, false)
+        val isLocalPlayer = handledIntent.getBooleanExtra(EXTRA_IS_LOCAL_PLAYER, true)
+        val isPaused = handledIntent.getBooleanExtra(EXTRA_IS_PAUSED, false)
+        val playbackRate = handledIntent.getFloatExtra(EXTRA_PLAYBACK_RATE, 1f)
+            .takeIf { it.isFinite() && it > 0f } ?: 1f
+        val wasPlaying = playbackState?.state == PlaybackState.STATE_PLAYING
+        val itemChanged = itemId != currentItemId
 
-            val itemId = handledIntent.getStringExtra(EXTRA_ITEM_ID) ?: return@launch
-            val title = handledIntent.getStringExtra(EXTRA_TITLE)
-            val artist = handledIntent.getStringExtra(EXTRA_ARTIST)
-            val album = handledIntent.getStringExtra(EXTRA_ALBUM)
-            val imageUrl = handledIntent.getStringExtra(EXTRA_IMAGE_URL)
-            val position = handledIntent.getLongExtra(EXTRA_POSITION, PlaybackState.PLAYBACK_POSITION_UNKNOWN)
-            val duration = handledIntent.getLongExtra(EXTRA_DURATION, 0)
-            val canSeek = handledIntent.getBooleanExtra(EXTRA_CAN_SEEK, false)
-            val isLocalPlayer = handledIntent.getBooleanExtra(EXTRA_IS_LOCAL_PLAYER, true)
-            val isPaused = handledIntent.getBooleanExtra(EXTRA_IS_PAUSED, false)
+        if (itemChanged) {
+            artworkJob?.cancel()
+            largeItemIcon = null
+            currentItemId = itemId
+        }
 
-            // Resolve notification bitmap
-            val cachedBitmap = largeItemIcon?.takeIf { itemId == currentItemId }
-            val bitmap = cachedBitmap ?: if (!imageUrl.isNullOrEmpty()) {
-                val request = ImageRequest.Builder(this@RemotePlayerService)
-                    .data(imageUrl)
-                    .allowHardware(false)
-                    .build()
-                imageLoader.execute(request).image?.toBitmap()?.also { bitmap ->
-                    largeItemIcon = bitmap // Cache bitmap for later use
-                }
-            } else {
-                null
-            }
-
-            // Set/update media metadata if item changed
-            if (itemId != currentItemId) {
-                val metadata = MediaMetadata.Builder().apply {
-                    putString(MediaMetadata.METADATA_KEY_MEDIA_ID, itemId)
-                    putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                    putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-                    putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
-                    if (bitmap != null) putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
-                }.build()
-                mediaSession.setMetadata(metadata)
-                currentItemId = itemId
-            }
-
-            setPlaybackState(!isPaused, position, canSeek)
-
-            if (isLocalPlayer) {
-                mediaSession.applyDefaultLocalAudioAttributes(AudioAttributes.CONTENT_TYPE_MUSIC)
-            } else {
-                mediaSession.setPlaybackToRemote(remoteVolumeProvider)
-            }
-
-            val supportsNativeSeek = AndroidVersion.isAtLeastQ
-
-            val style = Notification.MediaStyle().apply {
-                setMediaSession(mediaSession.sessionToken)
-                @Suppress("MagicNumber")
-                val compactActions = if (supportsNativeSeek) intArrayOf(0, 1, 2) else intArrayOf(0, 2, 4)
-                setShowActionsInCompactView(*compactActions)
-            }
-
-            @Suppress("DEPRECATION")
-            val notification = Notification.Builder(this@RemotePlayerService).apply {
-                if (AndroidVersion.isAtLeastO) {
-                    setChannelId(MEDIA_NOTIFICATION_CHANNEL_ID) // Set Notification Channel on Android O and above
-                    setColorized(true) // Color notification based on cover art
-                } else {
-                    setPriority(Notification.PRIORITY_LOW)
-                }
-
-                setContentTitle(title?.let { HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_LEGACY) })
-                setContentText(artist?.let { HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_LEGACY) })
-                setSubText(album)
-                if (position != PlaybackState.PLAYBACK_POSITION_UNKNOWN) {
-                    if (!AndroidVersion.isAtLeastN) {
-                        // Show current position in "when" field pre-N
-                        setShowWhen(!isPaused)
-                        setUsesChronometer(!isPaused)
-                        setWhen(System.currentTimeMillis() - position)
-                    }
-                }
-                setStyle(style)
-                // Privacy value for lock screen
-                setVisibility(Notification.VISIBILITY_PUBLIC)
-                // Swipe to dismiss if paused
-                setOngoing(!isPaused && !appPreferences.musicNotificationAlwaysDismissible)
-                setDeleteIntent(createDeleteIntent())
-                setContentIntent(createContentIntent())
-
-                // Set icons
-                setSmallIcon(R.drawable.ic_notification)
-                if (bitmap != null) setLargeIcon(bitmap)
-
-                // Setup actions
-                addAction(
-                    generateAction(
-                        R.drawable.ic_skip_previous_black_32dp,
-                        R.string.notification_action_previous,
-                        Constants.ACTION_PREVIOUS,
-                    ),
-                )
-                if (!supportsNativeSeek) {
-                    addAction(
-                        generateAction(
-                            R.drawable.ic_rewind_black_32dp,
-                            R.string.notification_action_rewind,
-                            Constants.ACTION_REWIND,
-                        ),
-                    )
-                }
-                val playbackAction = when {
-                    isPaused -> generateAction(
-                        R.drawable.ic_play_black_42dp,
-                        R.string.notification_action_play,
-                        Constants.ACTION_PLAY,
-                    )
-
-                    else -> generateAction(
-                        R.drawable.ic_pause_black_42dp,
-                        R.string.notification_action_pause,
-                        Constants.ACTION_PAUSE,
-                    )
-                }
-                addAction(playbackAction)
-                if (!supportsNativeSeek) {
-                    addAction(
-                        generateAction(
-                            R.drawable.ic_fast_forward_black_32dp,
-                            R.string.notification_action_fast_forward,
-                            Constants.ACTION_FAST_FORWARD,
-                        ),
-                    )
-                }
-                addAction(
-                    generateAction(
-                        R.drawable.ic_skip_next_black_32dp,
-                        R.string.notification_action_next,
-                        Constants.ACTION_NEXT,
-                    ),
-                )
-                addAction(
-                    generateAction(
-                        R.drawable.ic_stop_black_32dp,
-                        R.string.notification_action_stop,
-                        Constants.ACTION_STOP,
-                    ),
-                )
+        val previousMetadata = mediaSession.controller.metadata
+        if (itemChanged || previousMetadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) != duration) {
+            val metadata = MediaMetadata.Builder().apply {
+                putString(MediaMetadata.METADATA_KEY_MEDIA_ID, itemId)
+                putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+                largeItemIcon?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
             }.build()
+            mediaSession.setMetadata(metadata)
+        }
 
-            // Post notification
-            if (AndroidVersion.isAtLeastQ) {
-                startForeground(
-                    MEDIA_PLAYER_NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST,
-                )
+        setPlaybackState(!isPaused, position, canSeek, playbackRate)
+        if (mediaSession.isActive && !itemChanged && wasPlaying == !isPaused) return
+
+        if (isLocalPlayer) {
+            mediaSession.applyDefaultLocalAudioAttributes(AudioAttributes.CONTENT_TYPE_MUSIC)
+        } else {
+            mediaSession.setPlaybackToRemote(remoteVolumeProvider)
+        }
+
+        val supportsNativeSeek = AndroidVersion.isAtLeastQ
+
+        val style = Notification.MediaStyle().apply {
+            setMediaSession(mediaSession.sessionToken)
+            @Suppress("MagicNumber")
+            val compactActions = if (supportsNativeSeek) intArrayOf(0, 1, 2) else intArrayOf(0, 2, 4)
+            setShowActionsInCompactView(*compactActions)
+        }
+
+        @Suppress("DEPRECATION")
+        val builder = Notification.Builder(this).apply {
+            if (AndroidVersion.isAtLeastO) {
+                setChannelId(MEDIA_NOTIFICATION_CHANNEL_ID) // Set Notification Channel on Android O and above
+                setColorized(true) // Color notification based on cover art
             } else {
-                startForeground(
-                    MEDIA_PLAYER_NOTIFICATION_ID,
-                    notification,
-                )
+                setPriority(Notification.PRIORITY_LOW)
             }
 
-            // Activate MediaSession
-            mediaSession.isActive = true
+            setContentTitle(title?.let { HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_LEGACY) })
+            setContentText(artist?.let { HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_LEGACY) })
+            setSubText(album)
+            setStyle(style)
+            // Privacy value for lock screen
+            setVisibility(Notification.VISIBILITY_PUBLIC)
+            // Swipe to dismiss if paused
+            setOngoing(!isPaused && !appPreferences.musicNotificationAlwaysDismissible)
+            setDeleteIntent(createDeleteIntent())
+            setContentIntent(createContentIntent())
+
+            // Set icons
+            setSmallIcon(R.drawable.ic_notification)
+            largeItemIcon?.let { setLargeIcon(it) }
+
+            // Setup actions
+            addAction(
+                generateAction(
+                    R.drawable.ic_skip_previous_black_32dp,
+                    R.string.notification_action_previous,
+                    Constants.ACTION_PREVIOUS,
+                ),
+            )
+            if (!supportsNativeSeek) {
+                addAction(
+                    generateAction(
+                        R.drawable.ic_rewind_black_32dp,
+                        R.string.notification_action_rewind,
+                        Constants.ACTION_REWIND,
+                    ),
+                )
+            }
+            val playbackAction = when {
+                isPaused -> generateAction(
+                    R.drawable.ic_play_black_42dp,
+                    R.string.notification_action_play,
+                    Constants.ACTION_PLAY,
+                )
+
+                else -> generateAction(
+                    R.drawable.ic_pause_black_42dp,
+                    R.string.notification_action_pause,
+                    Constants.ACTION_PAUSE,
+                )
+            }
+            addAction(playbackAction)
+            if (!supportsNativeSeek) {
+                addAction(
+                    generateAction(
+                        R.drawable.ic_fast_forward_black_32dp,
+                        R.string.notification_action_fast_forward,
+                        Constants.ACTION_FAST_FORWARD,
+                    ),
+                )
+            }
+            addAction(
+                generateAction(
+                    R.drawable.ic_skip_next_black_32dp,
+                    R.string.notification_action_next,
+                    Constants.ACTION_NEXT,
+                ),
+            )
+            addAction(
+                generateAction(
+                    R.drawable.ic_stop_black_32dp,
+                    R.string.notification_action_stop,
+                    Constants.ACTION_STOP,
+                ),
+            )
+        }
+        notificationBuilder = builder
+        val notification = builder.build()
+
+        // Post notification
+        if (AndroidVersion.isAtLeastQ) {
+            startForeground(
+                MEDIA_PLAYER_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST,
+            )
+        } else {
+            startForeground(
+                MEDIA_PLAYER_NOTIFICATION_ID,
+                notification,
+            )
+        }
+
+        mediaSession.isActive = true
+        if (itemChanged && !imageUrl.isNullOrEmpty()) loadArtwork(imageUrl)
+    }
+
+    private fun loadArtwork(imageUrl: String) {
+        artworkJob = launch {
+            val request = ImageRequest.Builder(this@RemotePlayerService)
+                .data(imageUrl)
+                .allowHardware(false)
+                .build()
+            val bitmap = imageLoader.execute(request).image?.toBitmap() ?: return@launch
+            val session = mediaSession ?: return@launch
+            val metadata = session.controller.metadata ?: return@launch
+            largeItemIcon = bitmap
+            session.setMetadata(
+                MediaMetadata.Builder(metadata)
+                    .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
+                    .build(),
+            )
+            notificationBuilder?.let { builder ->
+                notificationManager.notify(MEDIA_PLAYER_NOTIFICATION_ID, builder.setLargeIcon(bitmap).build())
+            }
         }
     }
 
-    private fun setPlaybackState(isPlaying: Boolean, position: Long, canSeek: Boolean) {
+    private fun setPlaybackState(isPlaying: Boolean, position: Long, canSeek: Boolean, playbackRate: Float) {
         val playbackActions = when {
             canSeek -> SUPPORTED_MUSIC_PLAYER_PLAYBACK_ACTIONS or PlaybackState.ACTION_SEEK_TO
             else -> SUPPORTED_MUSIC_PLAYER_PLAYBACK_ACTIONS
         }
-        mediaSession!!.setPlaybackState(isPlaying, position, playbackActions)
+        mediaSession?.setPlaybackState(isPlaying, position, playbackActions, playbackRate)
     }
 
     private fun createDeleteIntent(): PendingIntent {
@@ -458,7 +477,7 @@ class RemotePlayerService : Service(), CoroutineScope {
                         val currentState = playbackState ?: return
                         val isPlaying = currentState.state == PlaybackState.STATE_PLAYING
                         val canSeek = (currentState.actions and PlaybackState.ACTION_SEEK_TO) != 0L
-                        setPlaybackState(isPlaying, pos, canSeek)
+                        setPlaybackState(isPlaying, pos, canSeek, currentState.playbackSpeed)
                     }
 
                     override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
@@ -490,13 +509,20 @@ class RemotePlayerService : Service(), CoroutineScope {
     }
 
     private fun onStopped() {
-        notificationManager.cancel(MEDIA_PLAYER_NOTIFICATION_ID)
+        artworkJob?.cancel()
+        currentItemId = null
+        largeItemIcon = null
+        notificationBuilder = null
         mediaSession?.isActive = false
+        mediaSession?.setPlaybackState(null)
+        mediaSession?.setMetadata(null)
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopWakelock()
         stopSelf()
     }
 
     override fun onDestroy() {
+        appPreferences.unregisterListener(preferenceListener)
         unregisterReceiver(receiver)
         job.cancel()
         mediaSession?.release()

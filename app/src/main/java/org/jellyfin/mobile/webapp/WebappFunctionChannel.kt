@@ -25,6 +25,7 @@ class WebappFunctionChannel {
 
     fun seekTo(pos: Long) = call("$PLAYBACK_MANAGER.seekMs($pos);")
     fun goBack() = call("$NAVIGATION_HELPER.goBack();")
+    fun refreshMediaSession() = call("$NAVIGATION_HELPER?.mediaSession?.refresh();")
 
     companion object {
         private const val NAVIGATION_HELPER = "window.NavigationHelper"
