@@ -48,16 +48,22 @@
         }
     }
 
-    let webPlaybackRequired = !!enhancementEnabled();
+    let itemRequiresWebPlayer = false;
+    function requiresBrowserDecoder() {
+        return itemRequiresWebPlayer || !!enhancementEnabled();
+    }
+
+    let webPlaybackRequired = requiresBrowserDecoder();
     let reloadPlayback = null;
     let browserStatsLabels = null;
     let modeChanges = Promise.resolve();
     window.VideoProxy = Object.freeze({
-        preparePlayback(item) {
+        preparePlayback(item, requireWebPlayer = false) {
             // Called before the browser builds its codec profile or requests a
             // stream, so both negotiation and source assignment use one policy.
             playbackItem = item;
-            webPlaybackRequired = !!enhancementEnabled();
+            itemRequiresWebPlayer = requireWebPlayer;
+            webPlaybackRequired = requiresBrowserDecoder();
         },
         setPlaybackReloader(reload) {
             reloadPlayback = reload;
@@ -73,14 +79,15 @@
         // policy during an in-flight PlaybackInfo request would mix the browser
         // profile with the native source handler (or the reverse).
         modeChanges = modeChanges.then(async () => {
-            const required = !!enhancementEnabled();
+            const item = playbackItem;
+            const required = requiresBrowserDecoder();
             if (required === webPlaybackRequired) return;
             const previous = webPlaybackRequired;
             webPlaybackRequired = required;
             try {
                 await reloadPlayback?.();
             } catch (_) {
-                webPlaybackRequired = previous;
+                if (playbackItem === item) webPlaybackRequired = previous;
                 console.warn('[VideoProxy] Could not switch video decoding mode');
             }
         });

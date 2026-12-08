@@ -13,7 +13,7 @@ export class VideoProxyPlaybackPlugin {
 
     async intercept(options) {
         if (options.mediaType === 'Video') {
-            window.VideoProxy?.preparePlayback(options.item);
+            window.VideoProxy?.preparePlayback(options.item, options.requireWebPlayer);
         }
     }
 }
