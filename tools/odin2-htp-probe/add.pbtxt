@@ -1,0 +1,14 @@
+ir_version: 8
+opset_import { domain: "" version: 13 }
+graph {
+  name: "u8_add"
+  input { name: "x" type { tensor_type { elem_type: 2 shape { dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 8 } } } } }
+  input { name: "y" type { tensor_type { elem_type: 2 shape { dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 8 } } } } }
+  output { name: "z" type { tensor_type { elem_type: 2 shape { dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 1 } dim { dim_value: 8 } } } } }
+  initializer { name: "scale" data_type: 1 float_data: 0.25 }
+  initializer { name: "zero" data_type: 2 int32_data: 0 }
+  node { name: "decode_x" op_type: "DequantizeLinear" input: "x" input: "scale" input: "zero" output: "xf" }
+  node { name: "decode_y" op_type: "DequantizeLinear" input: "y" input: "scale" input: "zero" output: "yf" }
+  node { name: "add" op_type: "Add" input: "xf" input: "yf" output: "sum" }
+  node { name: "encode_sum" op_type: "QuantizeLinear" input: "sum" input: "scale" input: "zero" output: "z" }
+}
