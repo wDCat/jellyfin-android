@@ -150,7 +150,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private val playerEventChannel: Channel<PlayerEvent> by inject(named(PLAYER_EVENT_CHANNEL))
 
-    val mediaSession: MediaSession by lazy {
+    private val mediaSession: MediaSession? by lazy {
+        if (appPreferences.hideVideoMediaControls) return@lazy null
         MediaSession(
             getApplication<Application>().applicationContext,
             javaClass.simpleName.removePrefix(BuildConfig.APPLICATION_ID),
@@ -291,8 +292,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
      */
     private fun releasePlayer() {
         notificationHelper.dismissNotification()
-        mediaSession.isActive = false
-        mediaSession.release()
+        mediaSession?.isActive = false
+        mediaSession?.release()
         playerOrNull?.run {
             removeListener(this@PlayerViewModel)
             release()
@@ -315,7 +316,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
         player.playWhenReady = playWhenReady
 
-        mediaSession.setMetadata(jellyfinMediaSource.toMediaMetadata())
+        mediaSession?.setMetadata(jellyfinMediaSource.toMediaMetadata())
 
         if (jellyfinMediaSource is RemoteJellyfinMediaSource) {
             viewModelScope.launch {
@@ -721,8 +722,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             if (!initialTracksSelected.getAndSet(true)) {
                 trackSelectionHelper.selectInitialTracks()
             }
-            mediaSession.isActive = true
-            notificationHelper.postNotification()
+            mediaSession?.isActive = true
+            notificationHelper.postNotification(mediaSession?.sessionToken)
         }
 
         // Setup or stop regular progress updates
@@ -748,7 +749,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         if (queueManager.hasNext()) {
             playbackActions = playbackActions or PlaybackState.ACTION_SKIP_TO_NEXT
         }
-        mediaSession.setPlaybackState(player, playbackActions)
+        mediaSession?.setPlaybackState(player, playbackActions)
 
         // Force update playback state and position
         viewModelScope.launch {

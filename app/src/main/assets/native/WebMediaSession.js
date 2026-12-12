@@ -62,7 +62,8 @@ export class WebMediaSession {
         state = state || this.playbackManager.getPlayerState(player);
         const item = state?.NowPlayingItem;
         const playState = state?.PlayState;
-        if (!item?.Id || !playState) {
+        if (!item?.Id || !playState
+            || (item.MediaType === 'Video' && window.NativeInterface.shouldHideVideoMediaControls())) {
             this.clear();
             return;
         }

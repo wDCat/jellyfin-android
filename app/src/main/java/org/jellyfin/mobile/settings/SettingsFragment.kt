@@ -144,6 +144,13 @@ class SettingsFragment : Fragment() {
             summaryRes = R.string.pref_web_media_session_summary,
             onChange = { webappFunctionChannel.refreshMediaSession() },
         )
+        toggle(
+            Constants.PREF_HIDE_VIDEO_MEDIA_CONTROLS,
+            R.string.pref_hide_video_media_controls_title,
+            summaryRes = R.string.pref_hide_video_media_controls_summary,
+            default = true,
+            onChange = { webappFunctionChannel.refreshMediaSession() },
+        )
         addIntegratedPlayerSettings()
         addVideoProxySettings()
         addExternalPlayerSetting()

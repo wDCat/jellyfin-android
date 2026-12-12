@@ -150,6 +150,9 @@ class AppPreferences(context: Context) {
     val webMediaSessionEnabled: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_WEB_MEDIA_SESSION, false)
 
+    val hideVideoMediaControls: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_HIDE_VIDEO_MEDIA_CONTROLS, true)
+
     @VideoPlayerType
     var videoPlayerType: String
         get() = sharedPreferences.getString(Constants.PREF_VIDEO_PLAYER_TYPE, null) ?: VideoPlayerType.WEB_PLAYER

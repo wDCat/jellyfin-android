@@ -116,6 +116,9 @@ class NativeInterface(private val context: Context) : KoinComponent {
     fun isMediaSessionEnabled(): Boolean = appPreferences.webMediaSessionEnabled
 
     @JavascriptInterface
+    fun shouldHideVideoMediaControls(): Boolean = appPreferences.hideVideoMediaControls
+
+    @JavascriptInterface
     fun updateMediaSession(args: String): Boolean {
         if (!isMediaSessionEnabled()) return false
         val options = try {

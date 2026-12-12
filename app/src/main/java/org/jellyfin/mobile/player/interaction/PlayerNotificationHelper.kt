@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.media.session.MediaSession
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.lifecycle.viewModelScope
@@ -66,21 +68,33 @@ class PlayerNotificationHelper(private val viewModel: PlayerViewModel) : KoinCom
     }
 
     @Suppress("DEPRECATION", "CyclomaticComplexMethod", "LongMethod")
-    fun postNotification() {
+    fun postNotification(sessionToken: MediaSession.Token?) {
         val nm = notificationManager ?: return
         val player = viewModel.playerOrNull ?: return
         val currentMediaSource = viewModel.queueManager.getCurrentMediaSourceOrNull() ?: return
-        val hasPrevious = viewModel.queueManager.hasPrevious()
-        val hasNext = viewModel.queueManager.hasNext()
         val playbackState = player.playbackState
         if (playbackState != Player.STATE_READY && playbackState != Player.STATE_BUFFERING) return
 
-        // Create notification channel
+        if (sessionToken == null && !allowBackgroundAudio) return
         context.createMediaNotificationChannel(nm)
+        if (sessionToken == null) {
+            // Keep background audio running without publishing media controls or video metadata.
+            val notification = NotificationCompat.Builder(context, Constants.MEDIA_NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(context.getString(R.string.pref_exoplayer_allow_background_audio))
+                .setContentIntent(buildContentIntent())
+                .setOngoing(player.isPlaying)
+                .setSilent(true)
+                .build()
+            PlayerService.start(context, notification)
+            return
+        }
 
+        val hasPrevious = viewModel.queueManager.hasPrevious()
+        val hasNext = viewModel.queueManager.hasNext()
         viewModel.viewModelScope.launch {
             val style = Notification.MediaStyle().apply {
-                setMediaSession(viewModel.mediaSession.sessionToken)
+                setMediaSession(sessionToken)
                 setShowActionsInCompactView(0, 1, 2)
             }
 
