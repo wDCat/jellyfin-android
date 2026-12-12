@@ -1,8 +1,8 @@
 <resources>
-    <color name="ic_bookshelf_cover_start">#CDADFF</color>
-    <color name="ic_bookshelf_cover_center">#ACACF9</color>
-    <color name="ic_bookshelf_cover_end">#7BBFEA</color>
-    <color name="ic_bookshelf_binding">#807ACB</color>
-    <color name="ic_bookshelf_pages">#E6E5FF</color>
-    <color name="ic_bookshelf_ribbon">#6FD9EB</color>
+    <color name="ic_bookshelf_cover_start">@color/ic_launcher_gradient_start</color>
+    <color name="ic_bookshelf_cover_center">#40993F</color>
+    <color name="ic_bookshelf_cover_end">@color/ic_launcher_gradient_end</color>
+    <color name="ic_bookshelf_binding">#1B592F</color>
+    <color name="ic_bookshelf_pages">#E1F4DB</color>
+    <color name="ic_bookshelf_ribbon">#97E976</color>
 </resources>

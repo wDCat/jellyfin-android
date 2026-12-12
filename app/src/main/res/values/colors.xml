@@ -6,8 +6,10 @@
     <!-- Secondary -->
     <color name="jellyfin_accent">#00a4dc</color>
 
-    <!-- Launcher icon background -->
+    <!-- Shared launcher icon colors -->
     <color name="ic_launcher_background">#000b25</color>
+    <color name="ic_launcher_gradient_start">#2E7D32</color>
+    <color name="ic_launcher_gradient_end">#52B54B</color>
 
     <!-- Splash logo color for API < 24. API >= 24 will have the default gradient. -->
     <color name="splash_fill">#fafafa</color>
