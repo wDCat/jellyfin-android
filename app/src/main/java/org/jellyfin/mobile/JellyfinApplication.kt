@@ -35,26 +35,24 @@ class JellyfinApplication : Application() {
             )
         }.koin
 
-        if (BuildConfig.DEBUG) {
-            val clearCacheOnStartup = koin.get<AppPreferences>().clearCacheOnStartup
-            if (clearCacheOnStartup) {
-                for (directory in externalCacheDirs + cacheDir) {
-                    directory?.listFiles()?.forEach { it.deleteRecursively() }
-                }
+        val clearCacheOnStartup = BuildConfig.DEBUG && koin.get<AppPreferences>().clearCacheOnStartup
+        if (clearCacheOnStartup) {
+            for (directory in externalCacheDirs + cacheDir) {
+                directory?.listFiles()?.forEach { it.deleteRecursively() }
             }
-
-            if (isWebViewSupported()) {
-                if (clearCacheOnStartup) {
-                    WebView(this).apply {
-                        clearCache(true)
-                        destroy()
-                    }
-                }
-                WebView.setWebContentsDebuggingEnabled(true)
-            }
-
-            startupCacheToastPending = clearCacheOnStartup
         }
+
+        if (BuildConfig.WEBVIEW_DEBUGGING_ENABLED && isWebViewSupported()) {
+            if (clearCacheOnStartup) {
+                WebView(this).apply {
+                    clearCache(true)
+                    destroy()
+                }
+            }
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        startupCacheToastPending = clearCacheOnStartup
     }
 
     internal fun showStartupCacheToast() {

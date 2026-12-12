@@ -77,6 +77,27 @@ which can still be found [in the archives](https://github.com/jellyfin-archive/j
    ./gradlew assembleDebug
    ```
 
+### Test a release build over an installed debug app
+
+Use the release variant with the debug application ID and signing key to update an existing debug installation
+and keep its data. This build uses R8 and resource shrinking and enables WebView inspection over ADB.
+Open the app on the connected device, then open `chrome://inspect/#devices` in desktop Chrome and select **inspect** under its WebView.
+Run from the repository root using the same debug keystore that signed the installed app.
+
+```sh
+./gradlew :app:assembleProprietaryRelease -PreleaseWithDebugIdentity=true
+```
+
+The APK is written to `app/build/releaseWithDebugIdentity/outputs/apk/proprietary/release/`.
+To build and install it on a specific connected device, set `ANDROID_SERIAL` to its serial from `adb devices`:
+
+```sh
+ANDROID_SERIAL="DEVICE_SERIAL" ./gradlew :app:installProprietaryRelease -PreleaseWithDebugIdentity=true
+```
+
+For the libre flavor, use `assembleLibreRelease` or `installLibreRelease`. Its APK is under `outputs/apk/libre/release/`
+in the same build directory.
+
 ### Fork release versioning
 
 GitHub Actions runs only when a version tag (`v*`) is pushed.

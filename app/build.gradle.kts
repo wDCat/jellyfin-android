@@ -26,6 +26,14 @@ kotlin {
     }
 }
 
+val releaseWithDebugIdentity = providers.gradleProperty("releaseWithDebugIdentity")
+    .map { it.toBooleanStrict() }
+    .getOrElse(false)
+
+if (releaseWithDebugIdentity) {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/releaseWithDebugIdentity"))
+}
+
 android {
     namespace = "org.jellyfin.mobile"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
@@ -67,17 +75,24 @@ android {
     }
 
     buildTypes {
+        val debug = getByName("debug") {
+            applicationIdSuffix = ".debug"
+            isDebuggable = true
+            buildConfigField("boolean", "WEBVIEW_DEBUGGING_ENABLED", "true")
+        }
+
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("boolean", "WEBVIEW_DEBUGGING_ENABLED", releaseWithDebugIdentity.toString())
 
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release")
-        }
-
-        getByName("debug") {
-            applicationIdSuffix = ".debug"
-            isDebuggable = true
+            if (releaseWithDebugIdentity) {
+                applicationIdSuffix = debug.applicationIdSuffix
+                signingConfig = debug.signingConfig
+            } else {
+                signingConfig = signingConfigs.findByName("release")
+            }
         }
     }
 
