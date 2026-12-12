@@ -31,6 +31,13 @@
             background: linear-gradient(to right, currentColor var(--battery-level), transparent 0) content-box;
         }
 
+        .android-osd-battery-icon.charging::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16'%3E%3Cpath d='M7 1 1 9h4l-1 6 7-9H7z' fill='%23ffdc47' stroke='%23222' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+        }
+
         .android-osd-battery-icon::after {
             content: '';
             position: absolute;
@@ -66,6 +73,7 @@
             return;
         }
 
+        icon.classList.toggle('charging', bridge.isBatteryCharging());
         const text = percentFormat.format(level / 100);
         if (percentage.textContent !== text) {
             icon.style.setProperty('--battery-level', `${level}%`);

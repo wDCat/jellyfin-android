@@ -89,6 +89,9 @@ class NativeInterface(private val context: Context) : KoinComponent {
     }
 
     @JavascriptInterface
+    fun isBatteryCharging(): Boolean = context.getSystemService<BatteryManager>()?.isCharging == true
+
+    @JavascriptInterface
     fun hasChromecast(): Boolean = BuildConfig.IS_PROPRIETARY
 
     @JavascriptInterface
