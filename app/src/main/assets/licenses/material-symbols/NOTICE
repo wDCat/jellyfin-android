@@ -1,0 +1,8 @@
+Material Symbols Rounded
+Copyright 2026 Google LLC. All Rights Reserved.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+material_navigation_symbols.ttf is the navigation subset bundled in
+jellyfin-web/src/assets/fonts/material3/navigation-symbols-rounded.woff2,
+converted from WOFF2 to TrueType using fontTools. The original glyphs,
+ligatures and variable FILL axis are retained.
