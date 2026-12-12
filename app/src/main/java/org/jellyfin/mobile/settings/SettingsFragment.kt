@@ -119,6 +119,14 @@ class SettingsFragment : Fragment() {
             onClick = { showHostsInputDialog() },
         )
 
+        section(R.string.pref_category_interface)
+        toggle(
+            Constants.PREF_NATIVE_MATERIAL_UI,
+            R.string.pref_native_material_ui,
+            summaryRes = R.string.pref_native_material_ui_summary,
+            default = true,
+        )
+
         section(R.string.pref_category_music_player)
         toggle(
             Constants.PREF_MUSIC_NOTIFICATION_ALWAYS_DISMISSIBLE,

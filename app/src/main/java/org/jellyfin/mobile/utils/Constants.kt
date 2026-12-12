@@ -30,6 +30,7 @@ object Constants {
     const val PREF_IGNORE_BATTERY_OPTIMIZATIONS = "pref_ignore_battery_optimizations"
     const val PREF_IGNORE_WEBVIEW_CHECKS = "pref_ignore_webview_checks"
     const val PREF_IGNORE_BLUETOOTH_PERMISSION = "pref_ignore_bluetooth_permission"
+    const val PREF_NATIVE_MATERIAL_UI = "pref_native_material_ui"
     const val PREF_CUSTOM_HOSTS_ENABLED = "pref_custom_hosts_enabled"
     const val PREF_CUSTOM_HOSTS_ENTRIES = "pref_custom_hosts_entries"
     const val PREF_END_PROCESS_ON_EXIT = "pref_end_process_on_exit"

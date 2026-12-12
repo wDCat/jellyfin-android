@@ -1,6 +1,8 @@
 package org.jellyfin.mobile.webapp
 
 import android.content.Intent
+import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Bundle
@@ -54,6 +56,7 @@ import org.jellyfin.mobile.utils.fadeIn
 import org.jellyfin.mobile.utils.getWebViewMajorVersion
 import org.jellyfin.mobile.utils.requestNoBatteryOptimizations
 import org.jellyfin.mobile.utils.runOnUiThread
+import org.jellyfin.mobile.webapp.nativeui.NativeMaterialUi
 import org.jellyfin.sdk.api.client.ApiClient
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
@@ -79,6 +82,11 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private lateinit var externalPlayer: ExternalPlayer
     private val mediaSegments: MediaSegments by inject()
     private var videoOverlayManager: VideoOverlayManager? = null
+    private var nativeUi: NativeMaterialUi? = null
+    // Settings overlays this fragment, so closing it does not necessarily call onResume.
+    private val nativeUiPreference = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Constants.PREF_NATIVE_MATERIAL_UI) nativeUi?.setEnabled(appPreferences.nativeMaterialUi)
+    }
     private var previousWindowFormat: Int? = null
 
     lateinit var server: ServerEntity
@@ -115,6 +123,11 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             assetsPathHandler,
             mainViewModel,
         ) {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                nativeUi?.reset()
+            }
+
             override fun onConnectedToWebapp() {
                 val webViewBinding = webViewBinding ?: return
                 val webView = webViewBinding.webView
@@ -219,6 +232,9 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     }
 
     override fun onDestroyView() {
+        appPreferences.unregisterListener(nativeUiPreference)
+        nativeUi?.release()
+        nativeUi = null
         super.onDestroyView()
         videoOverlayManager?.release()
         videoOverlayManager = null
@@ -268,6 +284,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         addJavascriptInterface(mediaSegments, "MediaSegments")
         addJavascriptInterface(videoProxyBridge, "VideoProxyBridge")
 
+        nativeUi = NativeMaterialUi.install(
+            requireActivity(), this, webViewBinding!!.nativeUiOverlay, server.hostname, appPreferences.nativeMaterialUi,
+        )
+        appPreferences.registerListener(nativeUiPreference)
         loadWithHosts(this)
     }
 

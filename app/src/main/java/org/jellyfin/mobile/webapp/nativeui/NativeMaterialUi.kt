@@ -1,0 +1,160 @@
+package org.jellyfin.mobile.webapp.nativeui
+
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.net.Uri
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONException
+import org.json.JSONObject
+import timber.log.Timber
+
+/** One document owns the controls. Only its main frame can send UI requests or receive selections. */
+internal class NativeMaterialUi private constructor(
+    private val activity: Activity,
+    private val web: WebView,
+    overlay: FrameLayout,
+    private var enabled: Boolean,
+) {
+    private var page: JavaScriptReplyProxy? = null
+    private var released = false
+    private val motion = PageMotion(activity.window, web, overlay, ::reply)
+    private val controls = MaterialControls(activity, web, overlay, ::reply)
+    private val detail = web.parent as DetailSheetLayout
+    private val resize = android.view.View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+        if (l != ol || t != ot || r != or || b != ob) {
+            motion.reset()
+            controls.reposition()
+        }
+    }
+
+    private fun reply(event: String, id: Int, index: Int) {
+        val data = JSONObject().put("event", event).put("id", id).put("index", index)
+        page?.postMessage(data.toString())
+    }
+
+    private fun receive(raw: String, sender: JavaScriptReplyProxy) {
+        if (released || raw.length > 32768 || activity.isFinishing || activity.isDestroyed) return
+        val data = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val id = data.optInt("id")
+        val type = data.optString("type")
+        if (type == "hello") {
+            reset()
+            page = sender
+            reply("enabled", 0, if (enabled) 1 else 0)
+            return
+        }
+        if (page !== sender || !enabled) return
+        try {
+            when (type) {
+                "detailCapture" -> detail.capture(activity.window, id, data)
+                "detail" -> {
+                    if (data.optString("kind") !in setOf("Movie", "Episode", "MusicAlbum")) return
+                    controls.hideNavigation()
+                    motion.cancel()
+                    detail.prepare(
+                        activity.window, id, data.getInt("surface"), data.getInt("muted"),
+                        data.optInt("resumeId"), data.optBoolean("expanded"),
+                    ) { state ->
+                        reply("detail.$state", id, 0)
+                    }
+                }
+                "detailCommand" -> detail.command(id, data.getString("action"), data.optBoolean("value"))
+                "playbackCover" -> confirmPlaybackCover(sender, id)
+                "navigation" -> controls.navigation(data)
+                "hide" -> controls.hideNavigation()
+                "sheet" -> controls.sheet(data)
+                "dismiss" -> controls.dismiss(id)
+                "start" -> if (ValueAnimator.areAnimatorsEnabled() && web.isShown) {
+                    detail.cancelPreview()
+                    motion.start(data)
+                } else {
+                    reply("skip", id, 0)
+                }
+                "commit" -> motion.commit(data)
+                "cancel" -> motion.cancel(id)
+                "clear" -> clear()
+            }
+        } catch (failure: JSONException) {
+            Timber.w(failure, "Invalid Material UI payload")
+            clear()
+            reply("fallback", id, 0)
+        } catch (failure: RuntimeException) {
+            Timber.w(failure, "Native Material UI request failed")
+            clear()
+            reply("fallback", id, 0)
+        }
+    }
+
+    // A JS animation frame can precede WebView composition. Keep the separate
+    // video surface alive until the frame containing the return cover is submitted.
+    private fun confirmPlaybackCover(sender: JavaScriptReplyProxy, id: Int) {
+        if (!web.isShown || !web.isHardwareAccelerated) {
+            reply("playbackCovered", id, 0)
+            return
+        }
+        web.postVisualStateCallback(id.toLong(), object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (page !== sender || !enabled || !web.isAttachedToWindow) return
+                web.viewTreeObserver.registerFrameCommitCallback {
+                    if (page === sender && enabled) reply("playbackCovered", id, 0)
+                }
+                web.invalidate()
+            }
+        })
+    }
+
+    fun setEnabled(value: Boolean) {
+        if (enabled == value) return
+        enabled = value
+        if (!value) clear()
+        reply("enabled", 0, if (enabled) 1 else 0)
+    }
+
+    private fun clear() {
+        detail.clear()
+        controls.clear()
+        motion.reset()
+    }
+
+    fun reset() {
+        page = null
+        clear()
+    }
+
+    fun release() {
+        released = true
+        reset()
+        web.removeOnLayoutChangeListener(resize)
+        WebViewCompat.removeWebMessageListener(web, BRIDGE)
+    }
+
+    companion object {
+        private const val BRIDGE = "JellyfinMaterialUi"
+
+        fun install(activity: Activity, web: WebView, overlay: FrameLayout, server: String, enabled: Boolean): NativeMaterialUi? {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return null
+            val uri = Uri.parse(server)
+            if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) return null
+            val origin = "${uri.scheme}://${uri.encodedAuthority}"
+            if ('*' in origin) return null
+            val ui = NativeMaterialUi(activity, web, overlay, enabled)
+            try {
+                WebViewCompat.addWebMessageListener(web, BRIDGE, setOf(origin)) { _, message, _, mainFrame, sender ->
+                    if (mainFrame && message.type == WebMessageCompat.TYPE_STRING) {
+                        message.data?.let { ui.receive(it, sender) }
+                    }
+                }
+            } catch (failure: IllegalArgumentException) {
+                Timber.w(failure, "Unsupported Material UI origin")
+                return null
+            }
+            web.addOnLayoutChangeListener(ui.resize)
+            return ui
+        }
+    }
+}

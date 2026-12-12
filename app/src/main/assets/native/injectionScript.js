@@ -4,6 +4,7 @@
         '/native/nativeshell.js',
         '/native/EventEmitter.js',
         '/native/PlaybackBattery.js',
+        '/native/NativeMaterialUi.js',
         mainScript.src.concat('?deferred=true')
     ];
 

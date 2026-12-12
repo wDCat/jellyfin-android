@@ -1,0 +1,557 @@
+// Adapter for the Material 3 mobile layout. The web router and dialogs still own history and actions.
+(() => {
+    'use strict';
+    const bridge = window.JellyfinMaterialUi;
+    if (!bridge || window !== window.top || window.__jellyfinMaterialAdapter) return;
+    window.__jellyfinMaterialAdapter = true;
+
+    const root = document.documentElement;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const original = document.startViewTransition;
+    // innerWidth rounds CSS pixels, which can shift a bottom-aligned target by several device pixels.
+    const viewportWidth = () => window.visualViewport?.width || innerWidth;
+    const mobile = () => enabled && root.matches('[data-theme="material3"].layout-mobile:not(.layout-tv)');
+    const available = () => mobile() && !document.hidden && !document.fullscreenElement &&
+        !document.querySelector('.mainAnimatedPage:not(.hide,.view-preparing)[data-properties~="fullscreen"], .videoPlayerContainer:not(.hide) video:not([hidden])');
+    let enabled = false, connected = false;
+    let serial = 0;
+    let motion, bar, sheet, frame, request, early, detail, playbackCover;
+    const ignored = new WeakSet();
+
+    function send(type, id = 0, args = {}) {
+        try {
+            bridge.postMessage(JSON.stringify({ type, id, ...args }));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function theme() {
+        const css = getComputedStyle(root);
+        const color = (key, fallback) => {
+            const value = css.getPropertyValue('--md-sys-color-' + key).trim();
+            return 0xff000000 | (/^#[0-9a-f]{6}$/i.test(value) ? parseInt(value.slice(1), 16) : fallback);
+        };
+        return {
+            surface: color('surface', 0x141218),
+            container: color('surface-container-high', 0x2b2930),
+            text: color('on-surface', 0xe6e0e9),
+            muted: color('on-surface-variant', 0xcac4d0),
+            accent: color('secondary-container', 0x4a4458),
+            onAccent: color('on-secondary-container', 0xe8def8)
+        };
+    }
+
+    // containerTransitions.ts publishes the two rectangles on either side of its synchronous DOM commit.
+    function artwork(phase) {
+        if (!root.dataset.containerTransition) return;
+        const read = key => parseFloat(root.style.getPropertyValue('--container-' + phase + '-' + key));
+        const rect = { x: read('x'), y: read('y'), width: read('width'), height: read('height') };
+        if (Object.values(rect).every(Number.isFinite)) return { ...rect, radius: read('radius') || 0 };
+    }
+
+    function canAnimate() {
+        return available() && !reduced.matches && !sheet && !motion && !request && window.visualViewport?.scale === 1;
+    }
+
+    // Compatibility with Web releases predating the explicit host protocol.
+    function startTransition(update) {
+        if (typeof update !== 'function' || !root.classList.contains('page-transition-active') ||
+            !['forward', 'backward', 'fade'].includes(root.dataset.pageTransition) ||
+            !canAnimate()) {
+            return original.apply(this, arguments);
+        }
+        return transition(update, {
+            from: artwork('from'), get to() { return artwork('to'); }, returning: root.dataset.containerTransition === 'return'
+        });
+    }
+
+    // The router associates this ID with a particular card and history entry.
+    // A click can be intercepted or redirected before a detail page exists.
+    function cancelArtwork(id) {
+        if (early && early.id === id) {
+            clearTimeout(early.timer);
+            early = null;
+            send('cancel', id);
+        }
+    }
+
+    function beginArtwork(from, returning, hint, originId) {
+        if (!canAnimate()) return;
+        cancelArtwork(early?.id);
+        const id = ++serial;
+        const navTop = !returning && bar?.element.getBoundingClientRect().top;
+        if (!send('start', id, {
+            width: viewportWidth(), art: from, returning, hint, originId,
+            navTop: navTop || undefined, remember: !returning, color: theme().surface
+        })) return;
+        early = { id, timer: setTimeout(() => cancelArtwork(id), 650) };
+        return id;
+    }
+
+    function transition(update, art) {
+        // A scrolled season may have no visible artwork to pair with Home.
+        // Preserve the departing page even in that case.
+        const seasonReturn = root.dataset.pageTransition === 'backward' && !!document.querySelector(
+            '.itemDetailPage:not(.hide,.view-preparing):is([data-detail-item-type="Series"],[data-detail-item-type="Season"])'
+        );
+        const reuse = early && early.id === art?.startId;
+        const id = reuse ? early.id : ++serial;
+        if (reuse) {
+            clearTimeout(early.timer);
+            early = null;
+        } else {
+            cancelArtwork(early?.id);
+        }
+        if (!reuse && !send('start', id, {
+            width: viewportWidth(), art: art?.from, color: theme().surface,
+            returning: art?.returning || seasonReturn, originId: art?.originId
+        })) {
+            const finished = Promise.resolve().then(update);
+            return { ready: finished, finished, skipTransition() {} };
+        }
+
+        let resolveSwap, resolveEnd;
+        const swap = new Promise(resolve => { resolveSwap = resolve; });
+        const end = new Promise(resolve => { resolveEnd = resolve; });
+        const updateCallbackDone = swap.then(() => update());
+        // Android slides the saved bar with the library. Have the live bar
+        // ready at its final position for the crossfade, even on a slow draw.
+        const restoringBar = art?.returning && art.originId !== undefined;
+        if (restoringBar) root.setAttribute('data-android-restoring-bar', '');
+        const ready = updateCallbackDone.then(() => {
+            if (motion?.id === id && !send('commit', id, { width: viewportWidth(), art: art?.to })) skipTransition();
+            schedule();
+        });
+        const finished = Promise.all([ready, end]).then(() => undefined);
+        // Never leave the router waiting for a lost reply, a resize or a cancelled capture.
+        const timer = setTimeout(skipTransition, 1450);
+        const captureTimer = setTimeout(skipTransition, 300);
+        function finish() {
+            if (motion?.id !== id) return;
+            clearTimeout(timer);
+            clearTimeout(captureTimer);
+            motion = null;
+            if (restoringBar) root.removeAttribute('data-android-restoring-bar');
+            resolveSwap();
+            resolveEnd();
+        }
+        function skipTransition() {
+            if (motion?.id === id) send('cancel', id);
+            finish();
+        }
+        motion = { id, finish, skipTransition, covered() {
+            clearTimeout(captureTimer);
+            resolveSwap();
+        } };
+        // PixelCopy reads the queued window buffer. The new DOM can commit immediately;
+        // only ordinary page fades need an opaque cover before the swap.
+        if (art?.from || art?.returning || seasonReturn) motion.covered();
+        ready.catch(skipTransition);
+        return { ready, finished, updateCallbackDone, skipTransition };
+    }
+
+    const css = document.createElement('style');
+    css.textContent = `
+        [data-android-material-ui]:not(.materialBottomNavigation) { opacity: 0 !important; pointer-events: none !important; }
+        .materialBottomNavigation[data-android-material-ui] {
+            pointer-events: none !important; view-transition-name: none !important;
+        }
+        :root:is([data-android-restoring-bar], [data-android-restoring-sheet]) .materialBottomNavigation {
+            transition: none !important;
+        }
+        /* Keep the same measured Web toolbar at both anchors. The Android
+           outline reveals the reserved inset continuously as the sheet rises. */
+        :root.layout-mobile body #itemDetailPage.itemDetailSheet.nativeDetailContent {
+            --sheet-toolbar-height: calc(52px + env(safe-area-inset-top, 0px)) !important;
+        }
+        :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent:not(.detailSheetExpanded)) .appfooter.musicFooter {
+            translate: 0 calc(-20dvh + env(safe-area-inset-top, 0px)) !important;
+        }
+    `;
+    document.head.appendChild(css);
+
+    function hideBar() {
+        if (!bar) return;
+        bar.element.removeAttribute('data-android-material-ui');
+        if (!bar.wasInert) bar.element.removeAttribute('inert');
+        send('hide');
+        bar = null;
+    }
+
+    function syncBar(nav) {
+        const links = nav && Array.from(nav.querySelectorAll('.materialBottomNavigationLink'));
+        const active = Number(nav?.dataset.activeIndex);
+        if (!nav || links.length !== 3 || !links[1].classList.contains('materialBottomNavigationMediaButton') ||
+            ![0, 1, 2].includes(active) || nav.getClientRects().length === 0) return hideBar();
+        const style = getComputedStyle(nav);
+        if (style.visibility !== 'visible' || nav.closest('[aria-hidden=true]') ||
+            Math.abs(nav.getBoundingClientRect().bottom - window.visualViewport.height) > 1) return hideBar();
+        const cell = links[0].getBoundingClientRect();
+        const data = {
+            labels: links.map(link => link.getAttribute('aria-label') || link.textContent.trim()),
+            active, theme: theme(), width: viewportWidth(), height: cell.height,
+            top: cell.top, left: parseFloat(style.paddingLeft),
+            right: parseFloat(style.paddingRight), rtl: style.direction === 'rtl'
+        };
+        const signature = JSON.stringify(data);
+        if (bar?.element === nav && signature === bar.signature) {
+            bar.links = links;
+            return;
+        }
+        if (bar?.element !== nav) hideBar();
+        const id = ++serial;
+        bar = { id, element: nav, links, signature, wasInert: bar?.wasInert ?? nav.inert };
+        if (!send('navigation', id, data)) hideBar();
+    }
+
+    function restoreSheet(current) {
+        for (const node of current.hidden) node.removeAttribute('data-android-material-ui');
+    }
+
+    function dismissSheet() {
+        if (!sheet) return;
+        clearTimeout(sheet.timer);
+        send('dismiss', sheet.id);
+        restoreSheet(sheet);
+        sheet = null;
+    }
+
+    function select(index) {
+        const current = sheet;
+        sheet = null;
+        clearTimeout(current.timer);
+        const { element, buttons, library } = current;
+        ignored.add(element);
+        const target = buttons[index];
+        if (target && element.contains(target) && !target.disabled) {
+            target.click();
+        } else if (library) {
+            element.querySelector('.MuiBackdrop-root')?.click();
+        } else {
+            // dialogHelper requires both events on the same backdrop to dismiss and unwind its history.
+            const backdrop = element.closest('.dialogContainer');
+            backdrop?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+            backdrop?.click();
+        }
+        // Keep the web exit animation behind the native dismissal. Release if the page vetoed closing.
+        setTimeout(() => {
+            if (sheet?.element !== element) restoreSheet(current);
+        }, 550);
+    }
+
+    function openSheet(element, library) {
+        if (sheet || ignored.has(element)) return;
+        const container = library ? element : element.closest('.dialogContainer');
+        if (!container || element.matches('.osdMenu,.actionsheet-fullscreen')) return;
+        const scroller = element.querySelector(library ? '.materialMediaSheetGrid' : '.actionSheetScroller');
+        if (!scroller || (!library && scroller.querySelector(
+            ':scope > :not(.actionSheetMenuItem,.actionsheetDivider,.buttons), input, select, textarea, a, [role=slider], button:disabled'
+        ))) return;
+        const buttons = Array.from(scroller.querySelectorAll(library ? '.materialMediaSheetLibrary' : '.actionSheetMenuItem'));
+        if (!buttons.length || buttons.length > 64) return;
+        if (!library) buttons.sort((a, b) => Number(a.style.order) - Number(b.style.order));
+        const items = buttons.map(button => {
+            const label = button.querySelector(library ? '.materialMediaSheetLibraryName' : '.actionSheetItemText')?.textContent;
+            const details = Array.from(button.querySelectorAll('.listItemBodyText.secondary,.actionSheetItemAsideText'));
+            return {
+                label: [label, ...details.map(node => node.textContent)].filter(Boolean).join('\n'),
+                selected: button.matches('[aria-current=page],.actionSheetMenuItem-checked'),
+                icon: button.querySelector('.material-icons')?.classList[1]
+            };
+        });
+        if (items.some(item => !item.label || item.label.length > 400)) return;
+        const title = library ? element.querySelector('[role=dialog]')?.getAttribute('aria-label') :
+            Array.from(element.querySelectorAll('.actionSheetTitle,.actionSheetText')).map(node => node.textContent).join('\n');
+        const id = ++serial;
+        if (!send('sheet', id, { title, items, library, theme: theme(), rtl: getComputedStyle(root).direction === 'rtl' })) return;
+        const hidden = [container];
+        if (!library && element.backdrop) hidden.push(element.backdrop);
+        for (const node of hidden) node.setAttribute('data-android-material-ui', '');
+        const timer = setTimeout(() => {
+            if (sheet?.id === id) {
+                ignored.add(element);
+                dismissSheet();
+            }
+        }, 450);
+        sheet = { id, element, buttons, library, hidden, timer };
+    }
+
+    // Watch only page state, navigation and the modal hosts. Poster loads and list scrolling need no bridge traffic.
+    const state = new MutationObserver(schedule);
+    function sync() {
+        frame = 0;
+        state.disconnect();
+        if (!enabled) return;
+        const nav = document.querySelector('.materialBottomNavigation');
+        const drawer = document.querySelector('.materialMediaSheet');
+        const dialogs = document.querySelectorAll('.dialogContainer');
+        const dialog = dialogs[dialogs.length - 1]?.querySelector('.actionSheet.opened');
+        const palette = document.getElementById('material3-colors');
+        if (!connected && palette) state.observe(palette, { childList: true });
+        if (nav) state.observe(nav, {
+            attributes: true, attributeFilter: ['class', 'data-active-index', 'aria-hidden', 'aria-label'], childList: true, subtree: true
+        });
+        if (drawer) state.observe(drawer, {
+            attributes: true, attributeFilter: ['data-open', 'aria-hidden'], childList: true, subtree: true
+        });
+        for (const node of document.querySelectorAll('.MuiModal-root:not(.materialMediaSheet), .tmla-mask, .musicPlayer')) {
+            state.observe(node, { attributes: true, attributeFilter: ['aria-hidden', 'class'] });
+        }
+        if (dialog) state.observe(dialog, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true });
+
+        const live = available();
+        if (!live) cancelArtwork(early?.id);
+        const library = drawer?.dataset.open === 'true';
+        if (drawer && !library) ignored.delete(drawer);
+        const candidate = library ? drawer : dialog;
+        if (sheet && (!live || sheet.element !== candidate || sheet.buttons.some(button => !button.isConnected))) dismissSheet();
+        if (!connected && live && candidate) openSheet(candidate, library);
+        if (request && (!live || request.url !== location.href)) request.end(-1);
+        const modal = dialogs.length || document.querySelector(
+            '.MuiModal-root:not([aria-hidden=true]),.itemDetailSheet:not(.hide,.view-preparing),.tmla-mask.backdrop:not(.hide),.musicExpanded'
+        );
+        if (live && !modal && !library && !sheet && !detail && window.visualViewport?.scale === 1) syncBar(nav);
+        else hideBar();
+    }
+
+    function schedule() {
+        if (enabled && !frame) frame = requestAnimationFrame(sync);
+    }
+
+    function showSheet(title, items, library) {
+        if (request) return Promise.resolve(-1);
+        if (!available() || sheet || !items.length || items.length > 64 ||
+            items.some(item => !item.label || item.label.length > 400)) return Promise.resolve(null);
+        const id = ++serial;
+        const url = location.href;
+        return new Promise(resolve => {
+            const timer = setTimeout(() => end(null), 600);
+            function end(index) {
+                if (request?.id !== id) return;
+                clearTimeout(timer);
+                request = null;
+                send('dismiss', id);
+                resolve(url === location.href ? index : -1);
+            }
+            request = { id, url, timer, end };
+            if (!send('sheet', id, { title, items, library, theme: theme(), rtl: getComputedStyle(root).direction === 'rtl' })) {
+                end(null);
+            }
+        });
+    }
+
+    // Capture the outgoing page in parallel with the route lookup. Never send image
+    // data to JS. A non-navigation, another click or a late route expires the token.
+    const detailKinds = ['Movie', 'Episode', 'MusicAlbum'];
+    let pendingDetail;
+    document.addEventListener('click', event => {
+        pendingDetail = null;
+        if (!connected || detail || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
+            event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+        const card = event.target.closest('.card[data-type],.listItem[data-type]');
+        const kind = card?.dataset.type;
+        if (!detailKinds.includes(kind) || event.target.closest('[data-action]')?.dataset.action !== 'link' ||
+            !canAnimate() || document.querySelector('.dialogContainer')) return;
+        const id = ++serial;
+        const rect = card.querySelector('.cardImageContainer,.listItemImage')?.getBoundingClientRect();
+        const series = kind === 'Episode' && card.closest('.itemDetailPage')?.querySelector('.nameContainer h1');
+        const title = (series || card.querySelector('.cardText-first,.cardText:not(.secondary),.listItemBodyText:not(.secondary)'))
+            ?.textContent?.trim();
+        const art = rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        if (send('detailCapture', id, {
+            kind, width: viewportWidth(), art, title: title?.slice(0, 120), theme: theme(),
+            rtl: getComputedStyle(card).direction === 'rtl'
+        })) pendingDetail = { kind, id, time: performance.now() };
+    }, true);
+
+    function openDetail(kind, change, resumeId, expanded) {
+        if (!available() || request || sheet || reduced.matches || window.visualViewport?.scale !== 1 ||
+            !detailKinds.includes(kind)) return;
+        if (resumeId && detail) return;
+        detail?.release();
+        const id = !resumeId && pendingDetail?.kind === kind && performance.now() - pendingDetail.time < 1400
+            ? pendingDetail.id : ++serial;
+        pendingDetail = null;
+        const { muted, surface } = theme();
+        if (!send('detail', id, { kind, muted, surface, resumeId, expanded })) return;
+        hideBar();
+        const command = (action, value) => {
+            if (detail?.id === id) send('detailCommand', id, { action, value });
+        };
+        let timer = setTimeout(() => notify('fallback'), 1600);
+        let previewObserver, previewTimer;
+        let enteringPlayback = false;
+        function stopPreview() {
+            previewObserver?.disconnect();
+            clearTimeout(previewTimer);
+        }
+        function showContent() {
+            stopPreview();
+            command('show');
+        }
+        function awaitContent() {
+            const view = document.querySelector('.nativeDetailContent:not(.hide)');
+            if (!view?.hasAttribute('data-card-detail-preview')) return showContent();
+            previewObserver = new MutationObserver(showContent);
+            previewObserver.observe(view, { attributes: true, attributeFilter: ['data-card-detail-preview'] });
+            previewTimer = setTimeout(showContent, 650);
+        }
+        function release(restore = false) {
+            if (detail?.id !== id) return;
+            stopPreview();
+            clearTimeout(timer);
+            if (enteringPlayback) {
+                // The controller removes the native sheet styles and builds the
+                // fullscreen entry in this task. Fence the resulting layout.
+                queueMicrotask(() => send('detailCommand', id, { action: 'playback' }));
+            } else if (restore) {
+                // viewhide precedes the returning page's viewshow/viewreveal.
+                // Let those handlers finish before requesting a visual-state fence.
+                root.setAttribute('data-android-restoring-sheet', '');
+                requestAnimationFrame(() => {
+                    send('detailCommand', id, { action: 'restore' });
+                    requestAnimationFrame(() => root.removeAttribute('data-android-restoring-sheet'));
+                });
+            } else {
+                command('release');
+            }
+            detail = null;
+            schedule();
+        }
+        function notify(state) {
+            if (detail?.id !== id) return;
+            clearTimeout(timer);
+            if (state === 'fallback') release();
+            if (state === 'playback') enteringPlayback = true;
+            change(state);
+            if (state === 'ready') awaitContent();
+        }
+        detail = { id, notify, release };
+        return {
+            release,
+            resume: full => openDetail(kind, change, id, full),
+            close() {
+                clearTimeout(timer);
+                stopPreview();
+                timer = setTimeout(() => notify('fallback'), 850);
+                command('close');
+            },
+            scroll: atTop => command('scroll', atTop),
+            lock: locked => command('lock', locked)
+        };
+    }
+
+    window.JellyfinNativeMaterial = Object.freeze({
+        preparePlayback() {
+            detail?.notify('playback');
+        },
+        waitForPlaybackCover() {
+            if (!mobile() || document.hidden) return;
+            playbackCover?.finish();
+            const id = ++serial;
+            return new Promise(resolve => {
+                const finish = () => {
+                    clearTimeout(timer);
+                    document.removeEventListener('visibilitychange', finish);
+                    playbackCover = undefined;
+                    resolve();
+                };
+                // Hidden views stop submitting frames. The timer only guards a
+                // lost callback, and does not set the normal transition timing.
+                const timer = setTimeout(finish, 500);
+                document.addEventListener('visibilitychange', finish);
+                playbackCover = { id, finish };
+                if (!send('playbackCover', id)) finish();
+            });
+        },
+        connect(version) {
+            if (version !== 1) return false;
+            connected = true;
+            if (document.startViewTransition === startTransition) document.startViewTransition = original;
+            schedule();
+            return true;
+        },
+        available, canAnimate, beginArtwork, cancelArtwork, transition, showSheet, openDetail, refresh: schedule
+    });
+
+    const lifecycle = new MutationObserver(schedule);
+    function configure(value) {
+        enabled = value;
+        lifecycle.disconnect();
+        if (enabled) {
+            if (!connected && original && document.startViewTransition === original) document.startViewTransition = startTransition;
+            lifecycle.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-page-transition', 'dir'] });
+            lifecycle.observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true });
+            lifecycle.observe(document.head, { childList: true });
+            schedule();
+        } else {
+            if (document.startViewTransition === startTransition) document.startViewTransition = original;
+            state.disconnect();
+            playbackCover?.finish();
+            detail?.notify('fallback');
+            cancelArtwork(early?.id);
+            request?.end(-1);
+            motion?.skipTransition();
+            hideBar();
+            dismissSheet();
+            send('clear');
+        }
+    }
+
+    bridge.onmessage = event => {
+        const { event: type, id, index } = JSON.parse(event.data);
+        if (type === 'enabled') configure(index === 1);
+        if (type === 'playbackCovered' && playbackCover?.id === id) playbackCover.finish();
+        if (type.startsWith('detail.') && detail?.id === id) detail.notify(type.slice(7));
+        if (type === 'fallback') {
+            request?.end(null);
+            configure(false);
+        }
+        if (early?.id === id && (type === 'finished' || type === 'skip')) {
+            clearTimeout(early.timer);
+            early = null;
+        }
+        if (motion?.id === id) {
+            if (type === 'covered') motion.covered();
+            if (type === 'finished' || type === 'skip') motion.finish();
+        }
+        if (sheet?.id === id) {
+            if (type === 'shown') clearTimeout(sheet.timer);
+            if (type === 'selected') select(index);
+        }
+        if (request?.id === id) {
+            if (type === 'shown') clearTimeout(request.timer);
+            if (type === 'selected') request.end(index);
+        }
+        if (bar?.id === id && bar.element.isConnected) {
+            if (type === 'bar') {
+                bar.element.setAttribute('data-android-material-ui', '');
+                bar.element.setAttribute('inert', '');
+            }
+            if (type === 'navigate' && available()) bar.links[index]?.click();
+        }
+    };
+    for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+        document.addEventListener(event, e => {
+            if (e.target.matches?.('.materialBottomNavigation')) schedule();
+        }, true);
+    }
+    for (const event of ['resize', 'hashchange', 'popstate']) window.addEventListener(event, schedule);
+    for (const event of ['fullscreenchange', 'visibilitychange', 'viewreveal', 'viewshow', 'open', 'close']) {
+        document.addEventListener(event, schedule, true);
+    }
+    document.addEventListener('closing', e => {
+        if (e.target.matches?.('.actionSheet')) ignored.add(e.target);
+    }, true);
+    window.visualViewport?.addEventListener('resize', schedule);
+    // Jellyfin also bubbles synthetic pagehide/pageshow events from each legacy route.
+    window.addEventListener('pagehide', e => {
+        if (e.target === window && e.isTrusted) configure(false);
+    });
+    window.addEventListener('pageshow', e => {
+        if (e.target === window && e.persisted) send('hello');
+    });
+    send('hello');
+})();

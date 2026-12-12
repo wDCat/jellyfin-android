@@ -56,6 +56,9 @@ class AppPreferences(context: Context) {
     val clearCacheOnStartup: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_CLEAR_CACHE_ON_STARTUP, true)
 
+    val nativeMaterialUi: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_NATIVE_MATERIAL_UI, true)
+
     val customHostsEnabled: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_CUSTOM_HOSTS_ENABLED, false)
 

@@ -61,12 +61,24 @@
         android:focusable="false" />
 
     <!-- WebView is above video container, with transparent background in video area -->
-    <WebView
-        android:id="@+id/web_view"
+    <org.jellyfin.mobile.webapp.nativeui.DetailSheetLayout
+        android:id="@+id/detail_sheet_host"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <WebView
+            android:id="@+id/web_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:overScrollMode="never"
+            android:scrollbars="none"
+            android:visibility="invisible" />
+    </org.jellyfin.mobile.webapp.nativeui.DetailSheetLayout>
+
+    <FrameLayout
+        android:id="@+id/native_ui_overlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:overScrollMode="never"
-        android:scrollbars="none"
-        android:visibility="invisible" />
+        android:clickable="false" />
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>
