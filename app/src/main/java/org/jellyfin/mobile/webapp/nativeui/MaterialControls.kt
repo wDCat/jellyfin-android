@@ -8,7 +8,9 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -38,6 +40,11 @@ internal class MaterialControls(
     private var nav: JSONObject? = null
     private var dialog: BottomSheetDialog? = null
     private var sheetId = 0
+    private var mini: FrameLayout? = null
+    private val followSheet = ViewTreeObserver.OnPreDrawListener {
+        mini?.translationY = web.translationY
+        true
+    }
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).roundToInt()
 
     // The page draws its original acrylic backdrop, symbols and animated selection indicator.
@@ -94,6 +101,68 @@ internal class MaterialControls(
     fun hideNavigation() {
         bar?.isVisible = false
         nav = null
+    }
+
+    // Follow the measured controls, leaving the seek track and the acrylic
+    // surface in the WebView. TalkBack continues to use the original DOM.
+    fun miniPlayer(data: JSONObject) {
+        hideMiniPlayer()
+        val id = data.getInt("id")
+        val scale = web.width / data.getDouble("width")
+        val items = data.getJSONArray("items")
+        if (items.length() !in 1..8 || !scale.isFinite() || scale <= 0) return
+        val tint = data.getInt("tint")
+        val layer = FrameLayout(context).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        for (index in 0 until items.length()) {
+            val bounds = items.getJSONArray(index)
+            fun px(i: Int) = (bounds.getDouble(i) * scale).roundToInt()
+            val left = px(0)
+            val top = px(1)
+            val right = px(2)
+            val bottom = px(3)
+            if (left < 0 || top < 0 || right > web.width || bottom > web.height ||
+                right <= left || bottom <= top || bottom - top > dp(100)
+            ) continue
+            val indexInPlayer = bounds.getInt(4)
+            val button = object : View(context) {
+                private var downY = 0f
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) downY = event.rawY
+                    if (indexInPlayer == 0 && event.actionMasked == MotionEvent.ACTION_UP && downY - event.rawY > dp(32)) {
+                        isPressed = false
+                        performClick()
+                        return true
+                    }
+                    return super.onTouchEvent(event)
+                }
+            }
+            button.background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf((tint and 0xffffff) or 0x28000000), null,
+                GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.WHITE)
+                },
+            )
+            button.setOnClickListener { if (mini === layer) reply("mini.click", id, indexInPlayer) }
+            layer.addView(button, FrameLayout.LayoutParams(right - left, bottom - top).apply {
+                gravity = Gravity.LEFT or Gravity.TOP
+                leftMargin = left + web.left
+                topMargin = top + web.top
+            })
+        }
+        mini = layer
+        layer.viewTreeObserver.addOnPreDrawListener(followSheet)
+        uiHost.addView(layer, MATCH_PARENT, MATCH_PARENT)
+    }
+
+    fun hideMiniPlayer() {
+        mini?.let {
+            it.viewTreeObserver.removeOnPreDrawListener(followSheet)
+            uiHost.removeView(it)
+        }
+        mini = null
     }
 
     fun sheet(data: JSONObject) {
@@ -246,6 +315,7 @@ internal class MaterialControls(
     }
 
     fun clear() {
+        hideMiniPlayer()
         dismiss()
         hideNavigation()
     }

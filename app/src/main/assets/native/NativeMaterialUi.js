@@ -289,6 +289,8 @@
         const dialogs = document.querySelectorAll('.dialogContainer');
         const dialog = dialogs[dialogs.length - 1]?.querySelector('.actionSheet.opened');
         const palette = document.getElementById('material3-colors');
+        const footer = document.querySelector('.appfooter');
+        if (footer) state.observe(footer, { childList: true, attributes: true, attributeFilter: ['class'] });
         if (!connected && palette) state.observe(palette, { childList: true });
         if (nav) state.observe(nav, {
             attributes: true, attributeFilter: ['class', 'data-active-index', 'aria-hidden', 'aria-label'], childList: true, subtree: true
@@ -310,14 +312,51 @@
         if (!connected && live && candidate) openSheet(candidate, library);
         if (request && (!live || request.url !== location.href)) request.end(-1);
         const modal = dialogs.length || document.querySelector(
-            '.MuiModal-root:not([aria-hidden=true]),.itemDetailSheet:not(.hide,.view-preparing),.tmla-mask.backdrop:not(.hide),.musicExpanded'
+            '.MuiModal-root:not([aria-hidden=true]),.tmla-mask.backdrop:not(.hide),.musicExpanded'
         );
-        if (live && !modal && !library && !sheet && !detail && window.visualViewport?.scale === 1) syncBar(nav);
+        const details = document.querySelector('.itemDetailSheet:not(.hide,.view-preparing)');
+        const showMini = live && !modal && !library && !motion && !request && !sheet &&
+            (!details || details.classList.contains('nativeDetailContent')) &&
+            window.visualViewport?.scale === 1 && !root.classList.contains('page-transition-active');
+        syncMini(showMini && footer?.querySelector('.musicPlayer:not(.hide, .musicExpanded)'));
+        if (live && !modal && !library && !sheet && !detail && !details && window.visualViewport?.scale === 1) syncBar(nav);
         else hideBar();
     }
 
     function schedule() {
         if (enabled && !frame) frame = requestAnimationFrame(sync);
+    }
+
+    let mini;
+    function hideMini() {
+        if (mini) send('mini.hide', mini.id);
+        mini = null;
+    }
+
+    function syncMini(player) {
+        if (!player || player.closest('[inert], [aria-hidden=true]') || !player.getClientRects().length) return hideMini();
+        const box = player.getBoundingClientRect();
+        const top = Math.max(box.top, player.querySelector('.musicTimeline')?.getBoundingClientRect().bottom || 0);
+        if (top >= box.bottom || box.bottom > visualViewport.height + 1 ||
+            !player.contains(document.elementFromPoint(box.x + box.width / 2, (top + box.bottom) / 2))) return hideMini();
+        const buttons = [player];
+        const items = [[box.left, top, box.right, box.bottom, 0]];
+        for (const button of player.querySelectorAll('button')) {
+            const rect = button.getBoundingClientRect();
+            if (!rect.width || !rect.height) continue;
+            // A disabled button must never expand the player underneath it.
+            items.push([rect.left, Math.max(top, rect.top), rect.right, rect.bottom, buttons.length]);
+            buttons.push(button);
+        }
+        if (items.length > 8) return hideMini();
+        const data = { width: viewportWidth(), items, tint: theme().text };
+        const signature = JSON.stringify(data);
+        if (mini?.signature === signature && mini.buttons[0] === player) {
+            mini.buttons = buttons;
+            return;
+        }
+        const id = ++serial;
+        if (send('mini', id, data)) mini = { id, signature, buttons };
     }
 
     function showSheet(title, items, library) {
@@ -423,6 +462,7 @@
         function notify(state) {
             if (detail?.id !== id) return;
             clearTimeout(timer);
+            schedule();
             if (state === 'fallback') release();
             if (state === 'playback') enteringPlayback = true;
             change(state);
@@ -489,6 +529,7 @@
         } else {
             if (document.startViewTransition === startTransition) document.startViewTransition = original;
             state.disconnect();
+            hideMini();
             playbackCover?.finish();
             detail?.notify('fallback');
             cancelArtwork(early?.id);
@@ -503,6 +544,10 @@
     bridge.onmessage = event => {
         const { event: type, id, index } = JSON.parse(event.data);
         if (type === 'enabled') configure(index === 1);
+        if (type === 'mini.click' && mini?.id === id && available()) {
+            const target = mini.buttons[index];
+            if (target?.isConnected && !document.querySelector('.dialogContainer, .musicExpanded')) target.click();
+        }
         if (type === 'playbackCovered' && playbackCover?.id === id) playbackCover.finish();
         if (type.startsWith('detail.') && detail?.id === id) detail.notify(type.slice(7));
         if (type === 'fallback') {
@@ -535,7 +580,7 @@
     };
     for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
         document.addEventListener(event, e => {
-            if (e.target.matches?.('.materialBottomNavigation')) schedule();
+            if (e.target.matches?.('.materialBottomNavigation, .musicFooter')) schedule();
         }, true);
     }
     for (const event of ['resize', 'hashchange', 'popstate']) window.addEventListener(event, schedule);

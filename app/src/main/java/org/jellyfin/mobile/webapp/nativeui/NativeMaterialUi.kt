@@ -28,6 +28,7 @@ internal class NativeMaterialUi private constructor(
     private val resize = android.view.View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
         if (l != ol || t != ot || r != or || b != ob) {
             motion.reset()
+            controls.hideMiniPlayer()
             controls.reposition()
         }
     }
@@ -51,6 +52,8 @@ internal class NativeMaterialUi private constructor(
         if (page !== sender || !enabled) return
         try {
             when (type) {
+                "mini" -> controls.miniPlayer(data)
+                "mini.hide" -> controls.hideMiniPlayer()
                 "detailCapture" -> detail.capture(activity.window, id, data)
                 "detail" -> {
                     if (data.optString("kind") !in setOf("Movie", "Episode", "MusicAlbum")) return
