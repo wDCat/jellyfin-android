@@ -49,22 +49,31 @@ jobs:
           keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
           alias: ${{ secrets.KEY_ALIAS }}
           keyPassword: ${{ secrets.KEY_PASSWORD }}
-      - name: Collect signed release APKs
-        run: |
-          mkdir -p build/signed-release
-          mv ${{ steps.sign-libre.outputs.signedReleaseFile }} build/signed-release/
-          mv ${{ steps.sign-proprietary.outputs.signedReleaseFile }} build/signed-release/
-      - name: Upload debug APKs
+      - name: Upload Libre Debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: debug-apks
+          path: app/build/outputs/apk/libre/debug/*.apk
+          archive: false
           retention-days: 30
           if-no-files-found: error
-          path: app/build/outputs/apk/*/debug/*.apk
-      - name: Upload signed release APKs
+      - name: Upload Proprietary Debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: release-apks
+          path: app/build/outputs/apk/proprietary/debug/*.apk
+          archive: false
           retention-days: 30
           if-no-files-found: error
-          path: build/signed-release/*.apk
+      - name: Upload signed Libre Release APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ steps.sign-libre.outputs.signedReleaseFile }}
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload signed Proprietary Release APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ steps.sign-proprietary.outputs.signedReleaseFile }}
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
