@@ -49,17 +49,49 @@ jobs:
           keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
           alias: ${{ secrets.KEY_ALIAS }}
           keyPassword: ${{ secrets.KEY_PASSWORD }}
+      - name: Generate APK SHA-256 checksums
+        id: apk-checksums
+        shell: bash
+        env:
+          LIBRE_RELEASE_APK: ${{ steps.sign-libre.outputs.signedReleaseFile }}
+          PROPRIETARY_RELEASE_APK: ${{ steps.sign-proprietary.outputs.signedReleaseFile }}
+        run: |
+          shopt -s nullglob
+          libre_debug=(app/build/outputs/apk/libre/debug/*.apk)
+          proprietary_debug=(app/build/outputs/apk/proprietary/debug/*.apk)
+          if (( ${#libre_debug[@]} != 1 || ${#proprietary_debug[@]} != 1 )); then
+            echo "::error::Expected exactly one Debug APK per flavor"
+            exit 1
+          fi
+
+          for apk in "${libre_debug[0]}" "${proprietary_debug[0]}" "$LIBRE_RELEASE_APK" "$PROPRIETARY_RELEASE_APK"; do
+            (
+              cd -- "$(dirname -- "$apk")"
+              sha256sum -- "$(basename -- "$apk")"
+            )
+          done > SHA256SUMS
+
+          {
+            printf 'libre_debug=%s\n' "${libre_debug[0]}"
+            printf 'proprietary_debug=%s\n' "${proprietary_debug[0]}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            printf '%s\n' '### APK SHA-256 checksums' '' '~~~text'
+            cat SHA256SUMS
+            printf '%s\n' '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Libre Debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: app/build/outputs/apk/libre/debug/*.apk
+          path: ${{ steps.apk-checksums.outputs.libre_debug }}
           archive: false
           retention-days: 30
           if-no-files-found: error
       - name: Upload Proprietary Debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: app/build/outputs/apk/proprietary/debug/*.apk
+          path: ${{ steps.apk-checksums.outputs.proprietary_debug }}
           archive: false
           retention-days: 30
           if-no-files-found: error
@@ -74,6 +106,13 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: ${{ steps.sign-proprietary.outputs.signedReleaseFile }}
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload APK checksums
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: SHA256SUMS
           archive: false
           retention-days: 30
           if-no-files-found: error
