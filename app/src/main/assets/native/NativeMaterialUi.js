@@ -315,7 +315,9 @@
             '.MuiModal-root:not([aria-hidden=true]),.tmla-mask.backdrop:not(.hide),.musicExpanded'
         );
         const details = document.querySelector('.itemDetailSheet:not(.hide,.view-preparing)');
-        const showMini = live && !modal && !library && !motion && !request && !sheet &&
+        if (music && !live) music.release();
+        else music?.update();
+        const showMini = live && !modal && !library && !motion && !request && !sheet && !music &&
             (!details || details.classList.contains('nativeDetailContent')) &&
             window.visualViewport?.scale === 1 && !root.classList.contains('page-transition-active');
         syncMini(showMini && footer?.querySelector('.musicPlayer:not(.hide, .musicExpanded)'));
@@ -327,7 +329,7 @@
         if (enabled && !frame) frame = requestAnimationFrame(sync);
     }
 
-    let mini;
+    let mini, music;
     function hideMini() {
         if (mini) send('mini.hide', mini.id);
         mini = null;
@@ -357,6 +359,106 @@
         }
         const id = ++serial;
         if (send('mini', id, data)) mini = { id, signature, buttons };
+    }
+
+    function musicBounds(dialog) {
+        const header = dialog.querySelector('.musicHeader').getBoundingClientRect();
+        const cover = dialog.querySelector('.musicCover').getBoundingClientRect();
+        const { top, left, right } = dialog.getBoundingClientRect();
+        const handles = [];
+        // Avoid all buttons, including the optional lyric source selector.
+        const dialogs = document.querySelectorAll('.dialogContainer');
+        if (dialog.parentElement === dialogs[dialogs.length - 1]) {
+            handles.push([left, top, right, header.top + 22]);
+            const title = dialog.querySelector('.musicHeader strong').getBoundingClientRect();
+            handles.push([title.left, title.top, title.right, title.bottom]);
+            if (!dialog.querySelector('.musicLyricsOpen, .musicAlbumOpen, .musicMenuOpen, .musicLyricTools:not([hidden])')) {
+                handles.push([cover.left, cover.top, cover.right, cover.bottom]);
+            }
+        }
+        const artwork = dialog.querySelector('.musicArtwork');
+        let art;
+        if (artwork && handles.length === 3 && !dialog.querySelector('.musicPlayer').scrollTop) {
+            const rect = artwork.getBoundingClientRect();
+            if (rect.width > 0 && Math.abs(rect.width - rect.height) < 1) {
+                art = {
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+                    radius: parseFloat(getComputedStyle(artwork).borderTopLeftRadius) || 0
+                };
+            }
+        }
+        const palette = theme();
+        const footer = document.querySelector('.appfooter.musicFooter');
+        // A new queue may open during the navigation bar's slide-in. Use
+        // the final footer position for the return, outside translated details.
+        const bottom = footer && !detail && !footer.childElementCount
+            ? footer.getBoundingClientRect().bottom : undefined;
+        return {
+            top, width: viewportWidth(), handles, art, bottom, surface: palette.container, ink: palette.text, muted: palette.muted,
+            title: dialog.querySelector('.musicTitle')?.textContent.slice(0, 160),
+            artist: dialog.querySelector('.musicArtist')?.textContent.slice(0, 160)
+        };
+    }
+
+    function openMusic(dialog, collapse, compact) {
+        if (!canAnimate() || music || !dialog.querySelector('.musicExpanded .musicHeader strong') ||
+            !dialog.querySelector('.musicCover') || document.querySelectorAll('.dialogContainer').length !== 1) return;
+        const id = ++serial;
+        hideMini();
+        hideBar();
+        const data = musicBounds(dialog);
+        if (!send('music.open', id, { ...data, compact })) return;
+        let finish, timer, signature = JSON.stringify(data);
+        const resize = new ResizeObserver(update);
+        function update() {
+            if (music?.id !== id || finish || !dialog.isConnected) return;
+            const next = musicBounds(dialog);
+            const key = JSON.stringify(next);
+            if (key === signature) return;
+            signature = key;
+            send('music.bounds', id, next);
+        }
+        function release() {
+            if (music?.id !== id) return;
+            resize.disconnect();
+            dialog.removeEventListener('scroll', update, true);
+            clearTimeout(timer);
+            music = null;
+            dialog.removeAttribute('data-android-music');
+            finish?.();
+            // The Web controller reparents the controls to the footer in this task.
+            queueMicrotask(() => send('music.release', id));
+            schedule();
+        }
+        function close() {
+            if (music?.id !== id) return;
+            update();
+            return new Promise(resolve => {
+                finish = resolve;
+                timer = setTimeout(release, 700);
+                if (!send('music.close', id)) release();
+            });
+        }
+        music = { id, update, release, collapse, closed: () => finish?.() };
+        dialog.setAttribute('data-android-music', '');
+        resize.observe(dialog);
+        resize.observe(dialog.querySelector('.musicCover'));
+        dialog.addEventListener('scroll', update, true);
+        // An album can open the player inside its own viewhide callback.
+        // Leave the current route update before fencing the dialog's layout.
+        function show() {
+            if (music?.id !== id || finish) return;
+            // While leaving an album, Android reports the intersection with
+            // its translated WebView. Do not animate that temporary viewport.
+            if (visualViewport.height + 1 < innerHeight) {
+                requestAnimationFrame(show);
+                return;
+            }
+            update();
+            send('music.show', id);
+        }
+        requestAnimationFrame(show);
+        return { close, release };
     }
 
     function showSheet(title, items, library) {
@@ -513,7 +615,7 @@
             schedule();
             return true;
         },
-        available, canAnimate, beginArtwork, cancelArtwork, transition, showSheet, openDetail, refresh: schedule
+        available, canAnimate, beginArtwork, cancelArtwork, transition, showSheet, openDetail, openMusic, refresh: schedule
     });
 
     const lifecycle = new MutationObserver(schedule);
@@ -529,6 +631,7 @@
         } else {
             if (document.startViewTransition === startTransition) document.startViewTransition = original;
             state.disconnect();
+            music?.release();
             hideMini();
             playbackCover?.finish();
             detail?.notify('fallback');
@@ -547,6 +650,11 @@
         if (type === 'mini.click' && mini?.id === id && available()) {
             const target = mini.buttons[index];
             if (target?.isConnected && !document.querySelector('.dialogContainer, .musicExpanded')) target.click();
+        }
+        if (music?.id === id) {
+            if (type === 'music.collapse') music.collapse();
+            if (type === 'music.closed') music.closed();
+            if (type === 'music.fallback') music.release();
         }
         if (type === 'playbackCovered' && playbackCover?.id === id) playbackCover.finish();
         if (type.startsWith('detail.') && detail?.id === id) detail.notify(type.slice(7));

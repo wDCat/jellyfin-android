@@ -25,10 +25,12 @@ internal class NativeMaterialUi private constructor(
     private val motion = PageMotion(activity.window, web, overlay, ::reply)
     private val controls = MaterialControls(activity, web, overlay, ::reply)
     private val detail = web.parent as DetailSheetLayout
+    private val music = MusicSheet(activity.window, web, detail, ::reply)
     private val resize = android.view.View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
         if (l != ol || t != ot || r != or || b != ob) {
             motion.reset()
             controls.hideMiniPlayer()
+            music.reset()
             controls.reposition()
         }
     }
@@ -54,6 +56,15 @@ internal class NativeMaterialUi private constructor(
             when (type) {
                 "mini" -> controls.miniPlayer(data)
                 "mini.hide" -> controls.hideMiniPlayer()
+                "music.open" -> {
+                    controls.hideMiniPlayer()
+                    controls.hideNavigation()
+                    music.open(id, data)
+                }
+                "music.bounds" -> music.update(id, data)
+                "music.show" -> music.show(id)
+                "music.close" -> music.close(id)
+                "music.release" -> music.release(id)
                 "detailCapture" -> detail.capture(activity.window, id, data)
                 "detail" -> {
                     if (data.optString("kind") !in setOf("Movie", "Episode", "MusicAlbum")) return
@@ -119,6 +130,7 @@ internal class NativeMaterialUi private constructor(
     }
 
     private fun clear() {
+        music.reset()
         detail.clear()
         controls.clear()
         motion.reset()
@@ -132,6 +144,7 @@ internal class NativeMaterialUi private constructor(
     fun release() {
         released = true
         reset()
+        detail.music = null
         web.removeOnLayoutChangeListener(resize)
         WebViewCompat.removeWebMessageListener(web, BRIDGE)
     }
@@ -156,6 +169,7 @@ internal class NativeMaterialUi private constructor(
                 Timber.w(failure, "Unsupported Material UI origin")
                 return null
             }
+            ui.detail.music = ui.music
             web.addOnLayoutChangeListener(ui.resize)
             return ui
         }

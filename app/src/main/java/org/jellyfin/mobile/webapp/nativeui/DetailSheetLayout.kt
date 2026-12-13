@@ -33,6 +33,33 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private enum class Anchor { PEEK, FULL, HIDDEN }
 
     private val web get() = getChildAt(0) as WebView
+    internal var music: MusicSheet? = null
+    internal val canPresentMusic get() = pending == null && (backdrop == null || contentReady && anchor != Anchor.HIDDEN)
+    internal var musicOverDetail = false
+        private set
+
+    internal fun suspendForMusic() {
+        if (backdrop == null) return
+        musicOverDetail = true
+        stopAnimation()
+        clearGesture()
+        restoreViewport()
+    }
+
+    internal fun resumeAfterMusic() {
+        if (!musicOverDetail) return
+        musicOverDetail = false
+        web.outlineProvider = outline
+        web.clipToOutline = true
+        setOffset(if (anchor == Anchor.FULL) 0f else peek)
+    }
+
+    // Playing a track closes its album first. Its final "restore" message can
+    // arrive after the music dialog opens, so transfer this background once.
+    internal fun takeClosedBackdrop(): Bitmap? {
+        if (anchor != Anchor.HIDDEN || (animator != null && restoreAlpha == 0f)) return null
+        return backdrop?.also { reset() }
+    }
     private val density get() = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -88,6 +115,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     }
 
     internal fun capture(window: Window, id: Int, data: JSONObject? = null) {
+        music?.reset()
         playbackOrigin = null
         if (pending != null || restoreAlpha > 0f) reset()
         if (!isShown || web.width <= 0 || web.height <= 0 || onState != null || !ValueAnimator.areAnimatorsEnabled()) return
@@ -222,7 +250,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
             "scroll" -> atTop = value
             "lock" -> {
                 locked = value
-                if (locked && anchor == Anchor.PEEK && presenting) settle(Anchor.FULL, 180)
+                if (locked && music?.active != true && anchor == Anchor.PEEK && presenting) settle(Anchor.FULL, 180)
             }
             "close" -> close()
             "restore" -> restorePage()
@@ -297,6 +325,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         if (onState == null && backdrop == null) return
         onState = null
         resuming = null
+        musicOverDetail = false
         removeCallbacks(timeout)
         stopAnimation()
         clearGesture()
@@ -322,6 +351,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        music?.reset()
         // A captured background belongs to the original viewport only.
         if (onState != null) fallback() else reset()
     }
@@ -383,6 +413,8 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (music?.draw(canvas) { super.dispatchDraw(canvas) } == true) return
+        if (musicOverDetail) return super.dispatchDraw(canvas)
         val image = backdrop ?: return super.dispatchDraw(canvas)
         val progress = ((web.height - offset) / (web.height - peek)).coerceIn(0f, 1f)
         destination.set(web.left, web.top, web.right, web.bottom)
@@ -421,6 +453,8 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     // Decide ownership once per gesture. Horizontal swipes and normal expanded
     // content scrolling stay with the WebView, including its nested controls.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (music?.touch(event) == true) return true
+        if (musicOverDetail) return super.dispatchTouchEvent(event)
         if (restoreAlpha > 0f && event.actionMasked == MotionEvent.ACTION_DOWN) reset()
         if (backdrop == null || locked) return super.dispatchTouchEvent(event)
         if (anchor == Anchor.HIDDEN || pending != null) return true
