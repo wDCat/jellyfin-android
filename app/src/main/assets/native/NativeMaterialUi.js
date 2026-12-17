@@ -166,8 +166,9 @@
         :root.layout-mobile body #itemDetailPage.itemDetailSheet.nativeDetailContent {
             --sheet-toolbar-height: calc(52px + env(safe-area-inset-top, 0px)) !important;
         }
-        :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent:not(.detailSheetExpanded)) .appfooter.musicFooter {
-            translate: 0 calc(-20dvh + env(safe-area-inset-top, 0px)) !important;
+        /* The native sheet draws this strip at its original viewport coordinates. */
+        :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent) .appfooter.musicFooter {
+            translate: none !important;
         }
     `;
     document.head.appendChild(css);
@@ -351,7 +352,7 @@
             buttons.push(button);
         }
         if (items.length > 8) return hideMini();
-        const data = { width: viewportWidth(), items, tint: theme().text };
+        const data = { width: viewportWidth(), top: box.top, items, tint: theme().text };
         const signature = JSON.stringify(data);
         if (mini?.signature === signature && mini.buttons[0] === player) {
             mini.buttons = buttons;

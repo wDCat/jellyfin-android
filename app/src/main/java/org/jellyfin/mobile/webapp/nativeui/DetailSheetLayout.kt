@@ -33,6 +33,12 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private enum class Anchor { PEEK, FULL, HIDDEN }
 
     private val web get() = getChildAt(0) as WebView
+    internal var miniPlayerTop: Int? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private var touchingMiniPlayer = false
     internal var music: MusicSheet? = null
     internal val canPresentMusic get() = pending == null && (backdrop == null || contentReady && anchor != Anchor.HIDDEN)
     internal var musicOverDetail = false
@@ -428,7 +434,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         paint.alpha = 255
         canvas.drawBitmap(image, null, destination, paint)
         canvas.drawColor((122 * progress).roundToInt() shl 24)
-        if (pending == null) super.dispatchDraw(canvas)
+        if (pending == null) drawDetail(canvas)
         if (previewAlpha > 0) {
             val save = if (previewAlpha < 255) canvas.saveLayerAlpha(
                 web.x, sheetTop, web.x + web.width, web.bottom.toFloat(), previewAlpha,
@@ -450,6 +456,22 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         }
     }
 
+    // Replay the live footer strip without the sheet translation. Its timeline
+    // and the native button overlay share the same viewport coordinates.
+    private fun drawDetail(canvas: Canvas) {
+        val top = miniPlayerTop?.plus(web.top)
+        if (top == null || web.translationY == 0f) return super.dispatchDraw(canvas)
+        canvas.save()
+        canvas.clipRect(web.left, web.top, web.right, top)
+        super.dispatchDraw(canvas)
+        canvas.restore()
+        canvas.save()
+        canvas.clipRect(web.left, top, web.right, web.bottom)
+        canvas.translate(0f, -web.translationY)
+        super.dispatchDraw(canvas)
+        canvas.restore()
+    }
+
     // Decide ownership once per gesture. Horizontal swipes and normal expanded
     // content scrolling stay with the WebView, including its nested controls.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -458,6 +480,18 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         if (restoreAlpha > 0f && event.actionMasked == MotionEvent.ACTION_DOWN) reset()
         if (backdrop == null || locked) return super.dispatchTouchEvent(event)
         if (anchor == Anchor.HIDDEN || pending != null) return true
+        // Native buttons intercept their own touches. Keep the seek gesture
+        // with the DOM even if the finger leaves the footer during the drag.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            touchingMiniPlayer = miniPlayerTop?.let { event.y >= web.top + it } == true
+        }
+        if (touchingMiniPlayer) {
+            val dy = web.translationY
+            event.offsetLocation(0f, dy)
+            val handled = super.dispatchTouchEvent(event)
+            event.offsetLocation(0f, -dy)
+            return handled
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 clearGesture()

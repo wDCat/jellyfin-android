@@ -44,15 +44,14 @@ internal class MusicArtworkMotion(private val web: WebView, compact: JSONObject,
     private var artist = ""
 
     init {
-        // A collapsed album is itself translated by its native host.
-        frameRadius = measure(mini, compact.getJSONObject("frame"), scale, web.translationY)
-        smallRadius = measure(small, compact.getJSONObject("cover"), scale, web.translationY)
+        frameRadius = measure(mini, compact.getJSONObject("frame"), scale)
+        smallRadius = measure(small, compact.getJSONObject("cover"), scale)
     }
 
-    private fun measure(rect: RectF, data: JSONObject, scale: Float, translation: Float = 0f): Float {
+    private fun measure(rect: RectF, data: JSONObject, scale: Float): Float {
         fun px(key: String) = data.getDouble(key).toFloat() * scale
         val x = web.left + px("x")
-        val y = web.top + px("y") + translation
+        val y = web.top + px("y")
         rect.set(x, y, x + px("width"), y + px("height"))
         return px("radius")
     }

@@ -10,7 +10,6 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -41,10 +40,7 @@ internal class MaterialControls(
     private var dialog: BottomSheetDialog? = null
     private var sheetId = 0
     private var mini: FrameLayout? = null
-    private val followSheet = ViewTreeObserver.OnPreDrawListener {
-        mini?.translationY = web.translationY
-        true
-    }
+    private val detail = web.parent as DetailSheetLayout
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).roundToInt()
 
     // The page draws its original acrylic backdrop, symbols and animated selection indicator.
@@ -152,17 +148,15 @@ internal class MaterialControls(
                 topMargin = top + web.top
             })
         }
+        detail.miniPlayerTop = (data.getDouble("top") * scale).roundToInt().coerceIn(0, web.height)
         mini = layer
-        layer.viewTreeObserver.addOnPreDrawListener(followSheet)
         uiHost.addView(layer, MATCH_PARENT, MATCH_PARENT)
     }
 
     fun hideMiniPlayer() {
-        mini?.let {
-            it.viewTreeObserver.removeOnPreDrawListener(followSheet)
-            uiHost.removeView(it)
-        }
+        mini?.let { uiHost.removeView(it) }
         mini = null
+        detail.miniPlayerTop = null
     }
 
     fun sheet(data: JSONObject) {
