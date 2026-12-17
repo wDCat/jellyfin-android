@@ -69,6 +69,8 @@ internal class PageMotion(
         private val viewportWidth = web.width.toFloat()
         private var card = false
         private var returning = false
+        private var openingLibrary = false
+        private var entrance: Origin? = null
         private var poster: Bitmap? = null
         private var departure: Bitmap? = null
         private var posterSource: Rect? = null
@@ -148,7 +150,8 @@ internal class PageMotion(
             if (from == null) return finish()
             rect.set(from)
             radius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
-            if (data.optBoolean("remember")) {
+            openingLibrary = data.optBoolean("openingLibrary")
+            if (openingLibrary || data.optBoolean("remember")) {
                 origin = null
                 viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
                 val top = data.optDouble("navTop", Double.NaN).toFloat() * ratio
@@ -181,7 +184,8 @@ internal class PageMotion(
             PixelCopy.request(window, bounds, bitmap, { status ->
                 if (active !== this || status != PixelCopy.SUCCESS || arrived) return@request
                 if (navTop != null && from != null) {
-                    origin = Origin(token, bitmap, navTop, from, sourceRadius, color)
+                    entrance = Origin(token, bitmap, navTop, from, sourceRadius, color)
+                    if (!openingLibrary) origin = entrance
                 } else {
                     departure = bitmap
                 }
@@ -222,7 +226,7 @@ internal class PageMotion(
         fun reveal(data: JSONObject) {
             if (committed) return
             committed = true
-            if (card) {
+            if (card && !openingLibrary) {
                 val ratio = viewportWidth / data.getDouble("width").toFloat()
                 val to = bounds(data.optJSONObject("art"), ratio)
                 if (returning) {
@@ -245,12 +249,25 @@ internal class PageMotion(
                         if (active !== this@Run) return@postOnAnimation
                         drawn = true
                         when {
+                            openingLibrary -> revealLibrary()
                             returning || card -> handoff()
                             else -> animator = animateFrames(180, { mask = 1f - it }, ::finish)
                         }
                     }
                 }
             })
+        }
+
+        // A library has no destination poster. Open the page through the lifted
+        // tile and fade the tile in place once the WebView has drawn the library.
+        private fun revealLibrary() {
+            stopAnimator()
+            val startMask = mask
+            animator = animateFrames(300, { t ->
+                expansion = t
+                mask = startMask * (1f - t)
+                imageAlpha = (1f - 2f * t).coerceAtLeast(0f)
+            }, ::finish)
         }
 
         private fun settle(to: RectF, endRadius: Float) {
@@ -370,12 +387,14 @@ internal class PageMotion(
         private fun drawEntrance(canvas: Canvas) {
             // WebView can draw the final poster long before the moving one arrives.
             // Keep just the destination covered until the two bounds coincide.
-            if (committed && poster != null && !arrived) {
+            if (!openingLibrary && committed && poster != null && !arrived) {
                 paint.color = color
                 canvas.drawRoundRect(destination, targetRadius, targetRadius, paint)
             }
-            val saved = origin ?: return
-            if (saved.id != token || !committed || expansion >= 1f) return
+            val saved = entrance ?: return
+            // Peer navigation swaps the DOM before notifying us. Keep Home
+            // visible throughout so the new page can't flash before the reveal.
+            if ((!committed && !openingLibrary) || expansion >= 1f) return
             val remaining = 1f - expansion
             surface.set(
                 rect.left * remaining, rect.top * remaining,
@@ -431,6 +450,7 @@ internal class PageMotion(
             web.removeCallbacks(timeout)
             stopAnimator()
             library = null
+            entrance = null
             uiHost.removeView(this)
             poster = null
             departure = null

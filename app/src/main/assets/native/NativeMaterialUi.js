@@ -78,15 +78,20 @@
     }
 
     function beginArtwork(from, returning, hint, originId) {
+        return startArtwork(from, { returning, hint, originId });
+    }
+
+    function startArtwork(from, { returning = false, hint, originId, libraryHash }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
         const navTop = !returning && bar?.element.getBoundingClientRect().top;
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
-            navTop: navTop || undefined, remember: !returning, color: theme().surface
+            navTop: navTop || undefined, remember: !returning && !libraryHash, color: theme().surface,
+            openingLibrary: !!libraryHash
         })) return;
-        early = { id, timer: setTimeout(() => cancelArtwork(id), 650) };
+        early = { id, libraryHash, timer: setTimeout(() => cancelArtwork(id), 650) };
         return id;
     }
 
@@ -96,7 +101,8 @@
         const seasonReturn = root.dataset.pageTransition === 'backward' && !!document.querySelector(
             '.itemDetailPage:not(.hide,.view-preparing):is([data-detail-item-type="Series"],[data-detail-item-type="Season"])'
         );
-        const reuse = early && early.id === art?.startId;
+        const openingLibrary = !art && early?.libraryHash === location.hash;
+        const reuse = early && (openingLibrary || early.id === art?.startId);
         const id = reuse ? early.id : ++serial;
         if (reuse) {
             clearTimeout(early.timer);
@@ -147,7 +153,7 @@
         } };
         // PixelCopy reads the queued window buffer. The new DOM can commit immediately;
         // only ordinary page fades need an opaque cover before the swap.
-        if (art?.from || art?.returning || seasonReturn) motion.covered();
+        if (openingLibrary || art?.from || art?.returning || seasonReturn) motion.covered();
         ready.catch(skipTransition);
         return { ready, finished, updateCallbackDone, skipTransition };
     }
@@ -306,6 +312,14 @@
 
         const live = available();
         if (!live) cancelArtwork(early?.id);
+        // With the bottom bar present the router swaps peer pages directly and
+        // calls refresh(). Wait for Home to leave, not just the URL to change.
+        if (early?.libraryHash === location.hash && canAnimate() && root.dataset.pageTransition === 'fade' &&
+            !document.querySelector('.homePage:not(.hide,.view-preparing)')) {
+            clearTimeout(early.timer);
+            send('commit', early.id, { width: viewportWidth() });
+            early = null;
+        }
         const library = drawer?.dataset.open === 'true';
         if (drawer && !library) ignored.delete(drawer);
         const candidate = library ? drawer : dialog;
@@ -490,8 +504,25 @@
     let pendingDetail;
     document.addEventListener('click', event => {
         pendingDetail = null;
+        if (early?.libraryHash) cancelArtwork(early.id);
         if (!connected || detail || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
             event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+        const library = event.target.closest('.homePage [data-home-section="smalllibrarytiles"] .card, .homePage .homeLibraryButton');
+        if (library) {
+            const action = event.target.closest('[data-action]')?.dataset.action;
+            const link = library.matches('a') ? library : library.querySelector('a.cardImageContainer');
+            if ((action && action !== 'link') || !link?.hash || !canAnimate() || document.querySelector('.dialogContainer')) return;
+            const rect = link.getBoundingClientRect();
+            // A horizontally scrolling row can leave part of the tile off screen.
+            const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
+            const width = Math.min(viewportWidth(), rect.right) - x;
+            const height = Math.min(window.visualViewport.height, rect.bottom) - y;
+            if (width > 0 && height > 0) {
+                const radius = parseFloat(getComputedStyle(link).borderTopLeftRadius) || 0;
+                startArtwork({ x, y, width, height, radius }, { libraryHash: link.hash });
+            }
+            return;
+        }
         const card = event.target.closest('.card[data-type],.listItem[data-type]');
         const kind = card?.dataset.type;
         if (!detailKinds.includes(kind) || event.target.closest('[data-action]')?.dataset.action !== 'link' ||
