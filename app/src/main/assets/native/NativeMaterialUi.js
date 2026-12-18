@@ -244,7 +244,7 @@
         const cell = links[0].getBoundingClientRect();
         const data = {
             labels: links.map(link => link.getAttribute('aria-label') || link.textContent.trim()),
-            active, theme: theme(), width: viewportWidth(), height: cell.height,
+            active, width: viewportWidth(), height: cell.height,
             top: cell.top, left: parseFloat(style.paddingLeft),
             right: parseFloat(style.paddingRight), rtl: style.direction === 'rtl'
         };

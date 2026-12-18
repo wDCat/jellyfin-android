@@ -44,10 +44,11 @@ internal class MaterialControls(
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).roundToInt()
 
     // The page draws its original acrylic backdrop, symbols and animated selection indicator.
-    // Native buttons supply touch feedback and accessibility exactly over the three CSS cells.
+    // Keep the native touch and accessibility targets transparent, including while pressed.
     private fun createBar() = LinearLayout(context).apply {
         repeat(3) { index ->
             val button = android.widget.Button(context).apply {
+                background = null
                 minimumWidth = 0
                 minimumHeight = 0
                 setOnClickListener {
@@ -65,17 +66,11 @@ internal class MaterialControls(
         require(labels.length() == 3 && active in 0..2 && data.getDouble("width") > 0)
         val view = bar ?: createBar().also { bar = it }
         nav = data
-        val tint = data.getJSONObject("theme").getInt("muted")
-        val ripple = ColorStateList.valueOf((tint and 0xffffff) or 0x25000000)
         view.layoutDirection = if (data.optBoolean("rtl")) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         for (index in 0..2) {
             val button = view.getChildAt(index)
             button.contentDescription = labels.getString(index).take(60)
             button.isSelected = active == index
-            button.background = android.graphics.drawable.RippleDrawable(ripple, null, GradientDrawable().apply {
-                cornerRadius = dp(32).toFloat()
-                setColor(Color.WHITE)
-            })
         }
         reposition()
         view.isVisible = true
