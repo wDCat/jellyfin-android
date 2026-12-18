@@ -121,10 +121,31 @@
     }
 
     function beginArtwork(from, returning, hint, originId) {
-        return startArtwork(from, { returning, hint, originId });
+        // The mobile series preview has a known poster slot before the route
+        // mounts. The router still measures the actual destination at commit.
+        let series;
+        if (!returning && !hint && from.height > from.width && window.visualViewport) {
+            const card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)
+                ?.closest('.homePage .card[data-type="Series"]');
+            if (card) {
+                const width = viewportWidth(), height = window.visualViewport.height;
+                const rtl = getComputedStyle(root).direction === 'rtl';
+                const gutter = width <= 560 ? 16 : 24;
+                const poster = width * (width < 700 ? 0.3 : width < 800 ? 0.25 : 0.2);
+                const backdrop = height * (width <= 640 && height > width ? 0.18 : height <= 500 ? 0.312 : 0.24);
+                const top = Math.max(96, backdrop - poster * 0.75);
+                if (top + poster * 1.5 <= height) {
+                    hint = { x: rtl ? width - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
+                    const title = card.querySelector('.cardText-first, .cardText')?.textContent ||
+                        card.querySelector('.cardImageContainer')?.getAttribute('aria-label');
+                    series = { title: title?.trim().slice(0, 120), rtl, backdrop };
+                }
+            }
+        }
+        return startArtwork(from, { returning, hint, originId, series });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview }) {
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
@@ -133,9 +154,11 @@
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
             navTop: navTop || undefined, remember: !returning && !libraryHash, color: palette.surface,
-            preview: preview && { ...preview, ink: palette.text }
+            preview: preview && { ...preview, ink: palette.text },
+            series: series && { ...series, ink: palette.text, container: palette.container }
         })) return;
-        early = { id, libraryHash, sourceHash: location.hash, timer: setTimeout(() => cancelArtwork(id), libraryHash ? 1800 : 650) };
+        early = { id, libraryHash, series: !!series, sourceHash: location.hash,
+            timer: setTimeout(() => cancelArtwork(id), libraryHash ? 1800 : 650) };
         return id;
     }
 
@@ -147,6 +170,7 @@
         );
         const openingLibrary = !art && early?.libraryHash === location.hash;
         const reuse = early && (openingLibrary || early.id === art?.startId);
+        const nativeBar = (reuse && early.series) || (art?.returning && art.originId !== undefined);
         const id = reuse ? early.id : ++serial;
         if (reuse) {
             clearArtwork();
@@ -165,10 +189,9 @@
         const swap = new Promise(resolve => { resolveSwap = resolve; });
         const end = new Promise(resolve => { resolveEnd = resolve; });
         const updateCallbackDone = swap.then(() => update());
-        // Android slides the saved bar with the library. Have the live bar
-        // ready at its final position for the crossfade, even on a slow draw.
-        const restoringBar = art?.returning && art.originId !== undefined;
-        if (restoringBar) root.setAttribute('data-android-restoring-bar', '');
+        // Android slides the saved bar. The live one must already be in its
+        // final position when WebView resumes drawing under the crossfade.
+        if (nativeBar) root.setAttribute('data-android-restoring-bar', '');
         const ready = updateCallbackDone.then(() => {
             if (motion?.id === id && !send('commit', id, { width: viewportWidth(), art: art?.to })) skipTransition();
             schedule();
@@ -182,7 +205,7 @@
             clearTimeout(timer);
             clearTimeout(captureTimer);
             motion = null;
-            if (restoringBar) root.removeAttribute('data-android-restoring-bar');
+            if (nativeBar) root.removeAttribute('data-android-restoring-bar');
             resolveSwap();
             resolveEnd();
         }
@@ -203,7 +226,9 @@
 
     const css = document.createElement('style');
     css.textContent = `
-        :root.layout-mobile[data-theme="material3"] .homePage :is([data-home-section="smalllibrarytiles"] .card, .homeLibraryButton) {
+        :root.layout-mobile[data-theme="material3"] .homePage :is(
+            [data-home-section="smalllibrarytiles"] .card, .homeLibraryButton, .card[data-type="Series"]
+        ) {
             touch-action: manipulation;
         }
         [data-android-material-ui]:not(.materialBottomNavigation) { opacity: 0 !important; pointer-events: none !important; }

@@ -33,6 +33,14 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private enum class Anchor { PEEK, FULL, HIDDEN }
 
     private val web get() = getChildAt(0) as WebView
+    // An opaque series transition can cover this entire view while the router
+    // continues to prepare the detail DOM at its normal size.
+    internal var coveredByPage = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     internal var miniPlayerTop: Int? = null
         set(value) {
             field = value
@@ -419,6 +427,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (coveredByPage) return
         if (music?.draw(canvas) { super.dispatchDraw(canvas) } == true) return
         if (musicOverDetail) return super.dispatchDraw(canvas)
         val image = backdrop ?: return super.dispatchDraw(canvas)
