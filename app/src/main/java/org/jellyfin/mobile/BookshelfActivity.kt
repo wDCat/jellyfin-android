@@ -130,6 +130,8 @@ class BookshelfActivity : AppCompatActivity() {
     }
 
     private fun WebView.configureBookshelf(webRoot: String) {
+        isHorizontalScrollBarEnabled = false
+        isVerticalScrollBarEnabled = false
         setBackgroundColor(ContextCompat.getColor(context, R.color.bookshelf_surface))
         // Newer WebViews pass the system bars and cutout to CSS with viewport-fit=cover.
         val useNativeWebViewInsets = getWebViewMajorVersion() < Constants.WEB_VIEW_SAFE_AREA_VERSION
