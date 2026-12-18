@@ -203,6 +203,9 @@
 
     const css = document.createElement('style');
     css.textContent = `
+        :root.layout-mobile[data-theme="material3"] .homePage :is([data-home-section="smalllibrarytiles"] .card, .homeLibraryButton) {
+            touch-action: manipulation;
+        }
         [data-android-material-ui]:not(.materialBottomNavigation) { opacity: 0 !important; pointer-events: none !important; }
         .materialBottomNavigation[data-android-material-ui] {
             pointer-events: none !important; view-transition-name: none !important;
@@ -542,10 +545,16 @@
     let pendingDetail;
     document.addEventListener('click', event => {
         pendingDetail = null;
-        if (early?.libraryHash) cancelArtwork(early.id);
         if (!connected || detail || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
             event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
         const library = event.target.closest('.homePage [data-home-section="smalllibrarytiles"] .card, .homePage .homeLibraryButton');
+        // A second tap may start on Home and deliver its click to the new grid.
+        // Don't push a duplicate history entry or activate an obscured control.
+        if (early?.libraryHash && (library || event.isTrusted) && !event.target.closest('.materialBottomNavigation')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
         if (library) {
             const action = event.target.closest('[data-action]')?.dataset.action;
             const link = library.matches('a') ? library : library.querySelector('a.cardImageContainer');
@@ -572,6 +581,7 @@
             }
             return;
         }
+        if (early?.libraryHash && event.target.closest('.materialBottomNavigation')) cancelArtwork(early.id);
         const card = event.target.closest('.card[data-type],.listItem[data-type]');
         const kind = card?.dataset.type;
         if (!detailKinds.includes(kind) || event.target.closest('[data-action]')?.dataset.action !== 'link' ||

@@ -153,6 +153,9 @@ internal class PageMotion(
             radius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
             data.optJSONObject("preview")?.let {
                 preview = LibraryPreview(it, viewportWidth, ratio, color)
+                // While Home is covering the new grid, taps must not open an unseen item.
+                isClickable = true
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             if (openingLibrary || data.optBoolean("remember")) {
                 origin = null
