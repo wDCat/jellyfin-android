@@ -69,11 +69,54 @@
 
     // The router associates this ID with a particular card and history entry.
     // A click can be intercepted or redirected before a detail page exists.
+    function clearArtwork() {
+        clearTimeout(early.timer);
+        early.observer?.disconnect();
+        early = null;
+    }
+
     function cancelArtwork(id) {
-        if (early && early.id === id) {
-            clearTimeout(early.timer);
-            early = null;
-            send('cancel', id);
+        if (!early || early.id !== id) return;
+        clearArtwork();
+        send('cancel', id);
+    }
+
+    function commitLibraryPreview(pending) {
+        if (early !== pending) return;
+        clearArtwork();
+        send('commit', pending.id, { width: viewportWidth() });
+    }
+
+    // Android is already expanding the placeholder page. Retire it when the
+    // first rows exist, without waiting for the individual images to load.
+    function awaitLibraryRows(pending) {
+        const page = document.querySelector('.mainAnimatedPage:not(.hide,.view-preparing)');
+        const tab = page?.querySelector('.pageTabContent.is-active') || page?.querySelector('.pageTabContent:not(.hide)');
+        const ready = () => tab.querySelector('.card, .listItem') ||
+            tab.querySelector('.noItemsMessage')?.getClientRects().length;
+        if (!tab?.querySelector('.itemsContainer') || ready()) return commitLibraryPreview(pending);
+        const loader = document.querySelector('.docspinner.mdlSpinnerActive');
+        pending.observer = new MutationObserver(() => {
+            if (location.hash !== pending.libraryHash) return;
+            if (ready() || (loader && !loader.classList.contains('mdlSpinnerActive'))) commitLibraryPreview(pending);
+        });
+        pending.observer.observe(tab, { childList: true, subtree: true });
+        if (loader) pending.observer.observe(loader, { attributes: true, attributeFilter: ['class'] });
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(() => commitLibraryPreview(pending), 1800);
+    }
+
+    function syncLibraryPreview(pending) {
+        const home = document.querySelector('.homePage:not(.hide,.view-preparing)');
+        if (location.hash === pending.libraryHash) {
+            pending.entered = true;
+            if (!home && !pending.observer && root.dataset.pageTransition === 'fade') awaitLibraryRows(pending);
+        } else if (location.hash !== pending.sourceHash || !canAnimate()) {
+            cancelArtwork(pending.id);
+        } else if (pending.entered && home) {
+            // A quick Back may reach Home while the last submitted frame is
+            // still an empty grid. Use the same WebView draw fence on return.
+            commitLibraryPreview(pending);
         }
     }
 
@@ -81,17 +124,18 @@
         return startArtwork(from, { returning, hint, originId });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash }) {
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
         const navTop = !returning && bar?.element.getBoundingClientRect().top;
+        const palette = theme();
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
-            navTop: navTop || undefined, remember: !returning && !libraryHash, color: theme().surface,
-            openingLibrary: !!libraryHash
+            navTop: navTop || undefined, remember: !returning && !libraryHash, color: palette.surface,
+            preview: preview && { ...preview, ink: palette.text }
         })) return;
-        early = { id, libraryHash, timer: setTimeout(() => cancelArtwork(id), 650) };
+        early = { id, libraryHash, sourceHash: location.hash, timer: setTimeout(() => cancelArtwork(id), libraryHash ? 1800 : 650) };
         return id;
     }
 
@@ -105,8 +149,7 @@
         const reuse = early && (openingLibrary || early.id === art?.startId);
         const id = reuse ? early.id : ++serial;
         if (reuse) {
-            clearTimeout(early.timer);
-            early = null;
+            clearArtwork();
         } else {
             cancelArtwork(early?.id);
         }
@@ -314,12 +357,7 @@
         if (!live) cancelArtwork(early?.id);
         // With the bottom bar present the router swaps peer pages directly and
         // calls refresh(). Wait for Home to leave, not just the URL to change.
-        if (early?.libraryHash === location.hash && canAnimate() && root.dataset.pageTransition === 'fade' &&
-            !document.querySelector('.homePage:not(.hide,.view-preparing)')) {
-            clearTimeout(early.timer);
-            send('commit', early.id, { width: viewportWidth() });
-            early = null;
-        }
+        if (early?.libraryHash) syncLibraryPreview(early);
         const library = drawer?.dataset.open === 'true';
         if (drawer && !library) ignored.delete(drawer);
         const candidate = library ? drawer : dialog;
@@ -519,7 +557,18 @@
             const height = Math.min(window.visualViewport.height, rect.bottom) - y;
             if (width > 0 && height > 0) {
                 const radius = parseFloat(getComputedStyle(link).borderTopLeftRadius) || 0;
-                startArtwork({ x, y, width, height, radius }, { libraryHash: link.hash });
+                const title = link.getAttribute('aria-label') || library.querySelector('.homeLibraryText, .cardText')?.textContent;
+                const header = document.querySelector('.headerTop')?.getBoundingClientRect().bottom;
+                const search = library.closest('.homePage').querySelector('.materialHomeSearch')?.getBoundingClientRect();
+                startArtwork({ x, y, width, height, radius }, {
+                    libraryHash: link.hash,
+                    preview: {
+                        title: title?.trim().slice(0, 120), header,
+                        square: link.hash.split('?')[0] === '#/music',
+                        rtl: getComputedStyle(root).direction === 'rtl',
+                        searchWidth: search && Math.abs(search.top - header - 12) < 2 ? search.width : 0
+                    }
+                });
             }
             return;
         }
@@ -695,8 +744,7 @@
             configure(false);
         }
         if (early?.id === id && (type === 'finished' || type === 'skip')) {
-            clearTimeout(early.timer);
-            early = null;
+            clearArtwork();
         }
         if (motion?.id === id) {
             if (type === 'covered') motion.covered();

@@ -69,7 +69,8 @@ internal class PageMotion(
         private val viewportWidth = web.width.toFloat()
         private var card = false
         private var returning = false
-        private var openingLibrary = false
+        private var preview: LibraryPreview? = null
+        private val openingLibrary get() = preview != null
         private var entrance: Origin? = null
         private var poster: Bitmap? = null
         private var departure: Bitmap? = null
@@ -109,7 +110,7 @@ internal class PageMotion(
             x = web.x
             y = web.y
             uiHost.addView(this, 0, FrameLayout.LayoutParams(web.width, web.height))
-            web.postDelayed(timeout, 1100)
+            web.postDelayed(timeout, if (data.has("preview")) 4000 else 1100)
             val ratio = viewportWidth / data.getDouble("width").toFloat()
             val area = data.optJSONObject("art")
             card = area != null
@@ -150,16 +151,18 @@ internal class PageMotion(
             if (from == null) return finish()
             rect.set(from)
             radius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
-            openingLibrary = data.optBoolean("openingLibrary")
+            data.optJSONObject("preview")?.let {
+                preview = LibraryPreview(it, viewportWidth, ratio, color)
+            }
             if (openingLibrary || data.optBoolean("remember")) {
                 origin = null
                 viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
                 val top = data.optDouble("navTop", Double.NaN).toFloat() * ratio
                 snapshot(from, top.takeIf { it in (web.height * 0.65f)..web.height.toFloat() } ?: web.height.toFloat())
             } else capture(from)
+            if (openingLibrary) return expandLibrary(from)
             val initialTarget = RectF(from).apply {
                 inset(-width() * 0.065f, -height() * 0.065f)
-                // Keep the bottom edge over the original poster during lift.
                 offset(0f, -from.height() * 0.065f)
             }
             animator = animateFrames(210, { t ->
@@ -249,7 +252,6 @@ internal class PageMotion(
                         if (active !== this@Run) return@postOnAnimation
                         drawn = true
                         when {
-                            openingLibrary -> revealLibrary()
                             returning || card -> handoff()
                             else -> animator = animateFrames(180, { mask = 1f - it }, ::finish)
                         }
@@ -258,16 +260,18 @@ internal class PageMotion(
             })
         }
 
-        // A library has no destination poster. Open the page through the lifted
-        // tile and fade the tile in place once the WebView has drawn the library.
-        private fun revealLibrary() {
-            stopAnimator()
-            val startMask = mask
-            animator = animateFrames(300, { t ->
+        // Start on activation. Only the final crossfade depends on WebView.
+        private fun expandLibrary(from: RectF) {
+            animator = animateFrames(380, { t ->
                 expansion = t
-                mask = startMask * (1f - t)
-                imageAlpha = (1f - 2f * t).coerceAtLeast(0f)
-            }, ::finish)
+                rect.set(from)
+                rect.inset(-from.width() * 0.15f * t, -from.height() * 0.15f * t)
+                mask = 0.24f * t
+                imageAlpha = (1f - 2.5f * t).coerceAtLeast(0f)
+            }) {
+                arrived = true
+                handoff()
+            }
         }
 
         private fun settle(to: RectF, endRadius: Float) {
@@ -294,8 +298,8 @@ internal class PageMotion(
         // Motion and first draw run concurrently. Only the last crossfade waits for both.
         private fun handoff() {
             if (!arrived || !drawn) return
-            if (returning) {
-                animator = animateFrames(100, { alpha = 1f - it }, ::finish)
+            if (returning || openingLibrary) {
+                animator = animateFrames(if (openingLibrary) 160 else 100, { alpha = 1f - it }, ::finish)
                 return
             }
             if (poster == null) return finish()
@@ -310,8 +314,11 @@ internal class PageMotion(
         private fun animateFrames(millis: Long, frame: (Float) -> Unit, done: () -> Unit) =
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = millis
-                interpolator = if (returning) PathInterpolator(0.25f, 0f, 0.25f, 1f)
-                    else PathInterpolator(0.2f, 0f, 0f, 1f)
+                interpolator = when {
+                    openingLibrary -> PathInterpolator(0.28f, 0f, 0.2f, 1f)
+                    returning -> PathInterpolator(0.25f, 0f, 0.25f, 1f)
+                    else -> PathInterpolator(0.2f, 0f, 0f, 1f)
+                }
                 addUpdateListener {
                     frame(it.animatedValue as Float)
                     invalidate()
@@ -392,29 +399,43 @@ internal class PageMotion(
                 canvas.drawRoundRect(destination, targetRadius, targetRadius, paint)
             }
             val saved = entrance ?: return
-            // Peer navigation swaps the DOM before notifying us. Keep Home
-            // visible throughout so the new page can't flash before the reveal.
-            if ((!committed && !openingLibrary) || expansion >= 1f) return
+            if (!openingLibrary && (!committed || expansion >= 1f)) return
             val remaining = 1f - expansion
+            val bottom = if (openingLibrary) saved.navTop else height.toFloat()
             surface.set(
                 rect.left * remaining, rect.top * remaining,
-                width + (rect.right - width) * remaining, height + (rect.bottom - height) * remaining,
+                width + (rect.right - width) * remaining, bottom + (rect.bottom - bottom) * remaining,
             )
             val corner = radius * remaining
             clip.rewind()
             clip.addRoundRect(surface, corner, corner, Path.Direction.CW)
+            preview?.let {
+                canvas.save()
+                canvas.clipPath(clip)
+                it.draw(canvas, saved.image, viewport, saved.navTop)
+                canvas.restore()
+                if (expansion >= 1f) return
+            }
             canvas.save()
             canvas.clipRect(0f, 0f, width.toFloat(), saved.navTop)
             canvas.clipOutPath(clip)
             // Soften the last narrow strips of the outgoing library along the edges.
-            paint.alpha = (255 * (remaining * 1.6f).coerceAtMost(1f)).roundToInt()
+            paint.alpha = if (openingLibrary) 255 else (255 * (remaining * 1.6f).coerceAtMost(1f)).roundToInt()
             canvas.drawBitmap(saved.image, null, viewport, paint)
+            if (openingLibrary) {
+                // Dim only the outgoing Home pixels, leaving the new grid and bar clear.
+                paint.color = color
+                paint.alpha = (mask * 255).roundToInt()
+                canvas.drawRect(viewport, paint)
+            }
             canvas.restore()
         }
 
         override fun onDraw(canvas: Canvas) {
             if (returning) {
                 drawDeparture(canvas)
+            } else if (openingLibrary) {
+                drawEntrance(canvas)
             } else if (card) {
                 drawEntrance(canvas)
                 val spread = (mask * 3f).coerceIn(0f, 1f)
