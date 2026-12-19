@@ -70,14 +70,14 @@ internal class PageMotion(
         private var card = false
         private var returning = false
         private var preview: LibraryPreview? = null
-        private var seriesPoster: RectF? = null
+        private var openingSeries = false
         private val openingLibrary get() = preview != null
         private var entrance: Origin? = null
         private var poster: Bitmap? = null
         private var departure: Bitmap? = null
         private var posterSource: Rect? = null
         private var originalPoster: RectF? = null
-        private var shrink = 0f
+        private var travel = 0f
         private var expansion = 0f
         private val viewport = RectF()
         private var radius = 0f
@@ -86,9 +86,9 @@ internal class PageMotion(
         private var animator: ValueAnimator? = null
         private var library: Origin? = null
         private val mapped = RectF()
-        private val returnStart = RectF()
+        private val moveStart = RectF()
         private val destination = RectF()
-        private var returnRadius = 0f
+        private var startRadius = 0f
         private var targetRadius = 0f
         private var retargetAt = 0f
         private var committed = false
@@ -122,7 +122,10 @@ internal class PageMotion(
             }
 
             val from = bounds(area, ratio)
-            val hint = bounds(data.optJSONObject("hint"), ratio)
+            val hintArea = data.optJSONObject("hint")
+            val hint = bounds(hintArea, ratio)
+            radius = area?.optDouble("radius", 0.0)?.toFloat()?.times(ratio) ?: 0f
+            val hintRadius = hintArea?.optDouble("radius", 0.0)?.toFloat()?.times(ratio) ?: radius
             if (returning) {
                 library = origin?.takeIf { it.id == data.optInt("originId", -1) }
                 origin = null
@@ -130,19 +133,12 @@ internal class PageMotion(
                 card = from != null
                 if (from != null) {
                     rect.set(from)
-                    returnStart.set(from)
-                    destination.set(hint ?: from)
-                    returnRadius = area?.optDouble("radius", 0.0)?.toFloat()?.times(ratio) ?: 0f
-                    targetRadius = data.optJSONObject("hint")?.optDouble("radius", 0.0)?.toFloat()?.times(ratio) ?: returnRadius
+                    setPosterTarget(hint ?: from, hintRadius)
                 }
                 snapshot(from, null)
                 animator = animateFrames(if (card) 350 else 300, { t ->
-                    shrink = t
-                    if (card) {
-                        val progress = ((t - retargetAt) / (1f - retargetAt)).coerceIn(0f, 1f)
-                        move(returnStart, destination, progress)
-                        radius = returnRadius + (targetRadius - returnRadius) * progress
-                    }
+                    travel = t
+                    if (card) movePoster()
                 }) {
                     arrived = true
                     handoff()
@@ -151,12 +147,14 @@ internal class PageMotion(
             }
             if (from == null) return finish()
             rect.set(from)
-            radius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
             data.optJSONObject("preview")?.let {
                 preview = LibraryPreview(it, viewportWidth, ratio, color)
             }
-            if (data.optBoolean("series") && data.optBoolean("remember")) seriesPoster = hint
-            if (openingLibrary || seriesPoster != null) {
+            if (hint != null && data.optBoolean("series") && data.optBoolean("remember")) {
+                openingSeries = true
+                setPosterTarget(hint, hintRadius)
+            }
+            if (openingLibrary || openingSeries) {
                 // Keep taps off controls hidden behind the preview.
                 isClickable = true
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -168,7 +166,7 @@ internal class PageMotion(
                 snapshot(from, top.takeIf { it in (web.height * 0.65f)..web.height.toFloat() } ?: web.height.toFloat())
             } else capture(from)
             if (openingLibrary) return expandLibrary(from)
-            seriesPoster?.let { return expandSeries(from, it) }
+            if (openingSeries) return expandSeries()
             val initialTarget = RectF(from).apply {
                 inset(-width() * 0.065f, -height() * 0.065f)
                 offset(0f, -from.height() * 0.065f)
@@ -195,7 +193,7 @@ internal class PageMotion(
             PixelCopy.request(window, bounds, bitmap, { status ->
                 if (active !== this || arrived) return@request
                 if (status != PixelCopy.SUCCESS) {
-                    if (seriesPoster != null) finish()
+                    if (openingSeries) finish()
                     return@request
                 }
                 if (navTop != null && from != null) {
@@ -238,25 +236,37 @@ internal class PageMotion(
             )
         }
 
+        // Continue from the current frame when the router measures the poster
+        // during entry or return.
+        private fun setPosterTarget(to: RectF, endRadius: Float) {
+            moveStart.set(rect)
+            destination.set(to)
+            startRadius = radius
+            targetRadius = endRadius
+            retargetAt = travel
+        }
+
+        private fun movePoster() {
+            val progress = ((travel - retargetAt) / (1f - retargetAt)).coerceIn(0f, 1f)
+            move(moveStart, destination, progress)
+            radius = startRadius + (targetRadius - startRadius) * progress
+        }
+
         fun reveal(data: JSONObject) {
             if (committed) return
             committed = true
             if (card && !openingLibrary) {
                 val ratio = viewportWidth / data.getDouble("width").toFloat()
-                val to = bounds(data.optJSONObject("art"), ratio)
-                if (returning) {
-                    if (to != null && shrink < 0.98f && to != destination) {
-                        returnStart.set(rect)
-                        destination.set(to)
-                        returnRadius = radius
-                        targetRadius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
-                        retargetAt = shrink
+                val area = data.optJSONObject("art")
+                val to = bounds(area, ratio)
+                val endRadius = area?.optDouble("radius", 0.0)?.toFloat()?.times(ratio) ?: 0f
+                when {
+                    to == null -> if (!returning) return finish()
+                    !returning && !openingSeries -> settle(to, endRadius)
+                    to != destination || endRadius != targetRadius -> {
+                        if (travel < 0.98f) setPosterTarget(to, endRadius)
+                        else if (openingSeries) settle(to, endRadius)
                     }
-                } else if (seriesPoster != null) {
-                    destination.set(to ?: return finish())
-                } else {
-                    if (to == null) return finish()
-                    settle(to, data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio)
                 }
             }
             awaitPageDraw()
@@ -279,10 +289,10 @@ internal class PageMotion(
         }
 
         // Start immediately. The detail page can draw while the poster travels.
-        private fun expandSeries(from: RectF, to: RectF) {
-            destination.set(to)
+        private fun expandSeries() {
             animator = animateFrames(420, { t ->
-                move(from, to, t)
+                travel = t
+                movePoster()
                 expansion = (t * 1.15f).coerceAtMost(1f)
             }) {
                 arrived = true
@@ -306,18 +316,19 @@ internal class PageMotion(
 
         private fun settle(to: RectF, endRadius: Float) {
             // Retarget from the current frame, never jump back to the original bounds.
+            arrived = false
             destination.set(to)
             targetRadius = endRadius
             val current = RectF(rect)
-            val startRadius = radius
+            val currentRadius = radius
             val startMask = mask
             val elapsed = SystemClock.uptimeMillis() - startTime
             val remaining = (330L - elapsed).coerceIn(105L, 265L)
             stopAnimator()
             animator = animateFrames(remaining, { t ->
                 move(current, to, t)
-                expansion = t
-                radius = startRadius + (endRadius - startRadius) * t
+                expansion = maxOf(expansion, t)
+                radius = currentRadius + (endRadius - currentRadius) * t
                 mask = startMask * (1f - t)
             }) {
                 arrived = true
@@ -328,11 +339,9 @@ internal class PageMotion(
         // Motion and first draw run concurrently. Only the last crossfade waits for both.
         private fun handoff() {
             if (!arrived || !drawn) return
-            seriesPoster?.let { posterBounds ->
-                animator = animateFrames(120, {
-                    move(posterBounds, destination, it)
-                    alpha = 1f - it
-                }, ::finish)
+            if (openingSeries) {
+                // Both posters are aligned before the first translucent frame.
+                animator = animateFrames(120, { alpha = 1f - it }, ::finish)
                 return
             }
             if (returning || openingLibrary) {
@@ -352,7 +361,7 @@ internal class PageMotion(
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = millis
                 interpolator = when {
-                    seriesPoster != null -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
+                    openingSeries -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
                     openingLibrary -> PathInterpolator(0.28f, 0f, 0.2f, 1f)
                     returning -> PathInterpolator(0.25f, 0f, 0.25f, 1f)
                     else -> PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -378,7 +387,7 @@ internal class PageMotion(
                 canvas.drawRoundRect(saved.card, saved.radius, saved.radius, paint)
             }
             canvas.restore()
-            drawSavedBar(canvas, saved, 1f - ((shrink - 0.4f) / 0.6f).coerceIn(0f, 1f))
+            drawSavedBar(canvas, saved, 1f - ((travel - 0.4f) / 0.6f).coerceIn(0f, 1f))
         }
 
         private fun drawSavedBar(canvas: Canvas, saved: Origin, progress: Float) {
@@ -394,6 +403,7 @@ internal class PageMotion(
         // Map the entire outgoing page with its poster. The moving poster is
         // always exactly over the original pixels, so no cut-out or duplicate.
         private fun drawDeparture(canvas: Canvas) {
+            val shrink = travel
             val image = departure
             if (image == null && !arrived) return
             val saved = library
@@ -510,7 +520,7 @@ internal class PageMotion(
             val saved = entrance
             if (returning) {
                 drawDeparture(canvas)
-            } else if (seriesPoster != null) {
+            } else if (openingSeries) {
                 drawSeries(canvas, saved ?: return)
             } else if (openingLibrary) {
                 drawEntrance(canvas)
@@ -531,7 +541,7 @@ internal class PageMotion(
             val bitmap = poster ?: return
             paint.alpha = (imageAlpha * 255).roundToInt()
             clip.rewind()
-            val bottom = if (seriesPoster != null && saved != null) {
+            val bottom = if (openingSeries && saved != null) {
                 // The bottom bar may occlude the last few pixels of a Home tile.
                 val visible = ((saved.navTop - saved.card.top) / saved.card.height()).coerceIn(0f, 1f)
                 rect.top + rect.height() * visible
