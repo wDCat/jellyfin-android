@@ -123,7 +123,7 @@
     function beginArtwork(from, returning, hint, originId) {
         // The mobile series preview has a known poster slot before the route
         // mounts. The router still measures the actual destination at commit.
-        let series;
+        let series = false;
         if (!returning && !hint && from.height > from.width && window.visualViewport) {
             const card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)
                 ?.closest('.homePage .card[data-type="Series"]');
@@ -136,9 +136,7 @@
                 const top = Math.max(96, backdrop - poster * 0.75);
                 if (top + poster * 1.5 <= height) {
                     hint = { x: rtl ? width - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
-                    const title = card.querySelector('.cardText-first, .cardText')?.textContent ||
-                        card.querySelector('.cardImageContainer')?.getAttribute('aria-label');
-                    series = { title: title?.trim().slice(0, 120), rtl, backdrop };
+                    series = true;
                 }
             }
         }
@@ -154,10 +152,9 @@
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
             navTop: navTop || undefined, remember: !returning && !libraryHash, color: palette.surface,
-            preview: preview && { ...preview, ink: palette.text },
-            series: series && { ...series, ink: palette.text, container: palette.container }
+            preview: preview && { ...preview, ink: palette.text }, series
         })) return;
-        early = { id, libraryHash, series: !!series, sourceHash: location.hash,
+        early = { id, libraryHash, series, sourceHash: location.hash,
             timer: setTimeout(() => cancelArtwork(id), libraryHash ? 1800 : 650) };
         return id;
     }

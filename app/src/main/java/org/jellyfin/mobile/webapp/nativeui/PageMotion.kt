@@ -38,7 +38,6 @@ internal class PageMotion(
     )
     private var origin: Origin? = null
     private var active: Run? = null
-    private val content = web.parent as DetailSheetLayout
 
     fun reset() {
         cancel()
@@ -71,7 +70,7 @@ internal class PageMotion(
         private var card = false
         private var returning = false
         private var preview: LibraryPreview? = null
-        private var series: SeriesPreview? = null
+        private var seriesPoster: RectF? = null
         private val openingLibrary get() = preview != null
         private var entrance: Origin? = null
         private var poster: Bitmap? = null
@@ -156,10 +155,8 @@ internal class PageMotion(
             data.optJSONObject("preview")?.let {
                 preview = LibraryPreview(it, viewportWidth, ratio, color)
             }
-            if (hint != null && data.optBoolean("remember")) {
-                data.optJSONObject("series")?.let { series = SeriesPreview(it, hint, viewportWidth, ratio) }
-            }
-            if (openingLibrary || series != null) {
+            if (data.optBoolean("series") && data.optBoolean("remember")) seriesPoster = hint
+            if (openingLibrary || seriesPoster != null) {
                 // Keep taps off controls hidden behind the preview.
                 isClickable = true
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -171,7 +168,7 @@ internal class PageMotion(
                 snapshot(from, top.takeIf { it in (web.height * 0.65f)..web.height.toFloat() } ?: web.height.toFloat())
             } else capture(from)
             if (openingLibrary) return expandLibrary(from)
-            series?.let { return expandSeries(from, it.poster) }
+            seriesPoster?.let { return expandSeries(from, it) }
             val initialTarget = RectF(from).apply {
                 inset(-width() * 0.065f, -height() * 0.065f)
                 offset(0f, -from.height() * 0.065f)
@@ -198,13 +195,12 @@ internal class PageMotion(
             PixelCopy.request(window, bounds, bitmap, { status ->
                 if (active !== this || arrived) return@request
                 if (status != PixelCopy.SUCCESS) {
-                    if (series != null) finish()
+                    if (seriesPoster != null) finish()
                     return@request
                 }
                 if (navTop != null && from != null) {
                     entrance = Origin(token, bitmap, navTop, from, sourceRadius, color)
                     if (!openingLibrary) origin = entrance
-                    if (series != null) content.coveredByPage = true
                 } else {
                     departure = bitmap
                 }
@@ -256,9 +252,8 @@ internal class PageMotion(
                         targetRadius = data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio
                         retargetAt = shrink
                     }
-                } else if (series != null) {
-                    if (to != null) destination.set(to)
-                    if (!arrived) return
+                } else if (seriesPoster != null) {
+                    destination.set(to ?: return finish())
                 } else {
                     if (to == null) return finish()
                     settle(to, data.getJSONObject("art").optDouble("radius", 0.0).toFloat() * ratio)
@@ -283,8 +278,7 @@ internal class PageMotion(
             })
         }
 
-        // The router can commit during the move. Only draw the new DOM once
-        // the opaque native preview has reached its destination.
+        // Start immediately. The detail page can draw while the poster travels.
         private fun expandSeries(from: RectF, to: RectF) {
             destination.set(to)
             animator = animateFrames(420, { t ->
@@ -292,8 +286,7 @@ internal class PageMotion(
                 expansion = (t * 1.15f).coerceAtMost(1f)
             }) {
                 arrived = true
-                content.coveredByPage = false
-                if (committed) awaitPageDraw()
+                handoff()
             }
         }
 
@@ -335,9 +328,9 @@ internal class PageMotion(
         // Motion and first draw run concurrently. Only the last crossfade waits for both.
         private fun handoff() {
             if (!arrived || !drawn) return
-            series?.let { page ->
+            seriesPoster?.let { posterBounds ->
                 animator = animateFrames(120, {
-                    move(page.poster, destination, it)
+                    move(posterBounds, destination, it)
                     alpha = 1f - it
                 }, ::finish)
                 return
@@ -359,7 +352,7 @@ internal class PageMotion(
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = millis
                 interpolator = when {
-                    series != null -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
+                    seriesPoster != null -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
                     openingLibrary -> PathInterpolator(0.28f, 0f, 0.2f, 1f)
                     returning -> PathInterpolator(0.25f, 0f, 0.25f, 1f)
                     else -> PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -479,42 +472,46 @@ internal class PageMotion(
             canvas.restore()
         }
 
-        private fun drawSeries(canvas: Canvas, page: SeriesPreview, saved: Origin) {
-            if (expansion < 1f) {
-                paint.alpha = 255
-                canvas.save()
-                canvas.clipRect(0f, 0f, width.toFloat(), saved.navTop)
-                canvas.drawBitmap(saved.image, null, viewport, paint)
-                canvas.restore()
+        private fun drawSeries(canvas: Canvas, saved: Origin) {
+            // Reveal the actual WebView layout inside the expanding card. Only
+            // the moving poster needs a mask once the detail frame is ready.
+            if (drawn && expansion > 0.5f) {
+                // WebView rounds the viewport and poster edges independently.
+                // Cover the fractional edge without moving the landing bounds.
+                val padding = resources.displayMetrics.density
+                surface.set(destination)
+                surface.inset(-padding, -padding)
                 paint.color = color
-                canvas.drawRect(0f, saved.navTop, width.toFloat(), height.toFloat(), paint)
+                canvas.drawRect(surface, paint)
+            } else {
+                canvas.drawColor(color)
             }
-            // The growing surface always contains the source tile, hiding its
-            // original copy without an inverse path clip over the full screen.
+            if (expansion >= 1f) return
             val remaining = 1f - expansion
             val from = saved.card
             surface.set(
                 from.left * remaining, from.top * remaining,
                 width + (from.right - width) * remaining, height + (from.bottom - height) * remaining,
             )
+            val corner = radius * remaining
+            clip.rewind()
+            clip.addRoundRect(surface, corner, corner, Path.Direction.CW)
+            canvas.save()
+            canvas.clipOutPath(clip)
             paint.color = color
-            canvas.drawRoundRect(surface, radius * remaining, radius * remaining, paint)
-            if (expansion > 0.5f) {
-                canvas.save()
-                canvas.clipRect(surface)
-                page.draw(canvas)
-                canvas.restore()
-            }
+            canvas.drawRect(0f, saved.navTop, width.toFloat(), height.toFloat(), paint)
+            canvas.clipRect(0f, 0f, width.toFloat(), saved.navTop)
+            canvas.drawBitmap(saved.image, null, viewport, paint)
+            canvas.restore()
             drawSavedBar(canvas, saved, expansion)
         }
 
         override fun onDraw(canvas: Canvas) {
-            val page = series
             val saved = entrance
             if (returning) {
                 drawDeparture(canvas)
-            } else if (page != null) {
-                drawSeries(canvas, page, saved ?: return)
+            } else if (seriesPoster != null) {
+                drawSeries(canvas, saved ?: return)
             } else if (openingLibrary) {
                 drawEntrance(canvas)
             } else if (card) {
@@ -534,7 +531,7 @@ internal class PageMotion(
             val bitmap = poster ?: return
             paint.alpha = (imageAlpha * 255).roundToInt()
             clip.rewind()
-            val bottom = if (page != null && saved != null) {
+            val bottom = if (seriesPoster != null && saved != null) {
                 // The bottom bar may occlude the last few pixels of a Home tile.
                 val visible = ((saved.navTop - saved.card.top) / saved.card.height()).coerceIn(0f, 1f)
                 rect.top + rect.height() * visible
@@ -554,7 +551,6 @@ internal class PageMotion(
         fun finish() {
             if (active !== this) return
             active = null
-            content.coveredByPage = false
             web.removeCallbacks(timeout)
             stopAnimator()
             library = null
