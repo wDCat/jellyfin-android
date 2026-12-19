@@ -238,6 +238,10 @@
         :root:is([data-android-restoring-bar], [data-android-restoring-sheet]) .materialBottomNavigation {
             transition: none !important;
         }
+        /* Home releases its header before the detail controller clears the old tabs. */
+        :root[data-android-restoring-bar][data-container-transition="enter"] .skinHeader .headerTabs {
+            display: none !important;
+        }
         /* Keep the same measured Web toolbar at both anchors. The Android
            outline reveals the reserved inset continuously as the sheet rises. */
         :root.layout-mobile body #itemDetailPage.itemDetailSheet.nativeDetailContent {
