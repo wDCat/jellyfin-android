@@ -129,11 +129,16 @@
                 ?.closest('.homePage .card[data-type="Series"]');
             if (card) {
                 const width = viewportWidth(), height = window.visualViewport.height;
-                const rtl = getComputedStyle(root).direction === 'rtl';
+                const style = getComputedStyle(root);
+                const rtl = style.direction === 'rtl';
                 const gutter = width <= 560 ? 16 : 24;
                 const poster = width * (width < 700 ? 0.3 : width < 800 ? 0.25 : 0.2);
                 const backdrop = height * (width <= 640 && height > width ? 0.18 : height <= 500 ? 0.312 : 0.24);
-                const top = Math.max(96, backdrop - poster * 0.75);
+                // Home can have a collapsed header. Details always use the full
+                // header plus the safe area that remains inside this WebView.
+                const header = parseFloat(style.getPropertyValue('--material-header-height')) || 80;
+                const inset = parseFloat(style.getPropertyValue('--android-safe-area-top')) || 0;
+                const top = Math.max(inset + header + 16, backdrop - poster * 0.75);
                 if (top + poster * 1.5 <= height) {
                     hint = { x: rtl ? width - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
                     series = true;
@@ -223,6 +228,9 @@
 
     const css = document.createElement('style');
     css.textContent = `
+        :root.layout-mobile[data-theme="material3"] {
+            --android-safe-area-top: env(safe-area-inset-top, 0px);
+        }
         :root.layout-mobile[data-theme="material3"] .homePage :is(
             [data-home-section="smalllibrarytiles"] .card, .homeLibraryButton, .card[data-type="Series"]
         ) {
