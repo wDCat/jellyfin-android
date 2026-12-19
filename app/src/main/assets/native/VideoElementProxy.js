@@ -1003,9 +1003,11 @@
         }
     }
 
-    /**
-     * Video Proxy State - stores the state for a proxied video element
-     */
+    // Cover ExoPlayer's three skipped 250 ms ticks after a seek plus the next tick.
+    const MAX_CLOCK_PROJECTION_MS = 1000;
+    const CLOCK_CORRECTION_SECONDS = 0.5;
+
+    /** State of one proxied video element. */
     class VideoProxyState {
         constructor(videoId, originalVideo) {
             this.videoId = videoId;
@@ -1032,9 +1034,10 @@
             this._nativeCreated = false;
             this._pendingPlayPromises = [];
             
-            // Playback state
             this._src = '';
+            // Keep the native sample separate from the clock for timeupdate and subtitle cue checks.
             this._currentTime = 0;
+            this.resetClock(0);
             this._duration = 0;
             this._paused = true;
             this._ended = false;
@@ -1057,13 +1060,13 @@
             // Seeking state: guards against stale position updates from native
             // during the window between JS bridge.seek() and ExoPlayer processing.
             this._seeking = false;
-            this._seekStartTime = 0;
+            this._seekAcknowledged = false;
 
             // Post-seek guard: timestamp when the last seek completed (seeked=true
             // received). For a short window after this, reject position updates that
             // jump to 0 — ExoPlayer may transiently report position 0 before its
             // internal tracker stabilizes, especially for large files over slow networks.
-            this._seekCompletedAt = 0;
+            this._seekCompletedAt = -Infinity;
 
             // Position tracking
             this._bounds = { x: 0, y: 0, width: 0, height: 0 };
@@ -1084,10 +1087,68 @@
             this._boundUpdatePosition = debounce(this.updatePosition.bind(this), 16);
         }
 
-        /**
-         * Ensure the native ExoPlayer is created (lazy initialization).
-         * Only creates the player on first call; subsequent calls are no-ops.
-         */
+        clampTime(time) {
+            return Math.max(0, this._duration > 0 ? Math.min(time, this._duration) : time);
+        }
+
+        resetClock(position) {
+            this._clockPosition = position;
+            this._clockAt = null;
+            this._clockUntil = 0;
+            this._clockCorrection = 0;
+        }
+
+        mediaTime(now = performance.now()) {
+            if (this._clockAt === null) return this.clampTime(this._clockPosition);
+            const elapsed = Math.max(0, Math.min(now, this._clockUntil) - this._clockAt) / 1000;
+            return this.clampTime(this._clockPosition + elapsed * this._playbackRate +
+                Math.min(elapsed, CLOCK_CORRECTION_SECONDS) * this._clockCorrection);
+        }
+
+        get playing() {
+            return !this._paused && !this._ended && !this._buffering && !this._error && this._readyState >= 3;
+        }
+
+        syncClock(sample = null) {
+            // Play/pause and buffering notifications repeat the last position.
+            // They must neither rewind a frozen clock nor extend a stale sample.
+            const running = this._clockAt !== null;
+            const advancing = this.playing && !this._seeking;
+            if (sample === null && running === advancing) return;
+
+            const now = performance.now();
+            const expected = this.mediaTime(now);
+            const position = sample ?? expected;
+            if (!advancing) return this.resetClock(position);
+
+            const drift = position - expected;
+            if (running && Math.abs(drift) <= CLOCK_CORRECTION_SECONDS) {
+                // Ease small errors over half a second at up to ±10% of the
+                // playback rate. A late sample never moves a frame backwards.
+                const limit = this._playbackRate * 0.1;
+                this._clockPosition = expected;
+                this._clockCorrection = Math.max(-limit, Math.min(limit, drift / CLOCK_CORRECTION_SECONDS));
+            } else {
+                this._clockPosition = position;
+                this._clockCorrection = 0;
+            }
+            this._clockAt = now;
+            this._clockUntil = now + MAX_CLOCK_PROJECTION_MS;
+        }
+
+        setRate(rate) {
+            rate = Math.max(0.25, Math.min(2, rate));
+            if (this._clockAt !== null && rate !== this._playbackRate) {
+                // Settle at the old rate without extending the native sample's lifetime.
+                const now = performance.now();
+                this._clockPosition = this.mediaTime(now);
+                this._clockAt = now;
+                this._clockCorrection = 0;
+            }
+            this._playbackRate = rate;
+            bridge.setPlaybackRate(this.videoId, rate);
+        }
+
         nativeGet(prop) {
             return this._nativeDescriptors[prop]?.get?.call(this.originalVideo);
         }
@@ -1112,6 +1173,7 @@
             this.restoreTransparency();
             if (this._nativeCreated) bridge.onVideoElementDestroyed(this.videoId);
             this._nativeCreated = false;
+            this.resetClock(0);
             this.isProxied = false;
             proxiedVideos.delete(this.videoId);
             document.dispatchEvent(new Event('videoproxychange'));
@@ -1140,7 +1202,8 @@
             this._bounds = { x: 0, y: 0, width: 0, height: 0 };
             this._paused = true;
             this._ended = this._seeking = this._buffering = this._playing = false;
-            this._seekCompletedAt = 0;
+            this._seekAcknowledged = false;
+            this._seekCompletedAt = -Infinity;
             this._error = null;
             // A web retry after a native decode failure must keep its transcoded source.
             const nativePlaybackAllowed = !webPlaybackRequired && this._playbackContext?.nativeVideoSupported !== false &&
@@ -1169,7 +1232,7 @@
                 bridge.setSource(this.videoId, value);
             }
             bridge.setVolume(this.videoId, this._muted ? 0 : this._volume);
-            bridge.setPlaybackRate(this.videoId, this._playbackRate);
+            this.setRate(this._playbackRate);
             this.startObserving();
         }
 
@@ -1344,16 +1407,17 @@
 
             // Current time
             currentTime: {
-                get() { return state.isProxied ? state._currentTime : state.nativeGet('currentTime'); },
+                get() { return state.isProxied ? state.mediaTime() : state.nativeGet('currentTime'); },
                 set(value) {
-                    state._currentTime = value;
-                    if (state.isProxied) {
-                        state._seeking = true;
-                        state._seekStartTime = Date.now();
-                        state.dispatchEvent('seeking');
-                        bridge.seek(state.videoId, Math.floor(value * 1000));
-                    }
-                    if (!state.isProxied) state.nativeSet('currentTime', value);
+                    if (!state.isProxied) return state.nativeSet('currentTime', value);
+                    const time = Number(value);
+                    if (!Number.isFinite(time)) throw new TypeError('Invalid currentTime');
+                    state._currentTime = state.clampTime(time);
+                    state.resetClock(state._currentTime);
+                    state._seeking = true;
+                    state._seekAcknowledged = false;
+                    state.dispatchEvent('seeking');
+                    bridge.seek(state.videoId, Math.floor(state._currentTime * 1000));
                     state._textTrackList._checkCueChanges();
                 }
             },
@@ -1413,13 +1477,11 @@
             playbackRate: {
                 get() { return state.isProxied ? state._playbackRate : state.nativeGet('playbackRate'); },
                 set(value) {
-                    state._playbackRate = state.isProxied ? Math.max(0.25, Math.min(2, value)) : value;
-                    if (state.isProxied) {
-                        bridge.setPlaybackRate(state.videoId, state._playbackRate);
-                        state.dispatchEvent('ratechange');
-                    } else {
-                        state.nativeSet('playbackRate', value);
-                    }
+                    if (!state.isProxied) return state.nativeSet('playbackRate', value);
+                    const rate = Number(value);
+                    if (!Number.isFinite(rate)) throw new TypeError('Invalid playbackRate');
+                    state.setRate(rate);
+                    state.dispatchEvent('ratechange');
                 }
             },
 
@@ -1521,6 +1583,7 @@
                 if (!state._paused) {
                     state._paused = true;
                     state._playing = false;
+                    state.syncClock();
                     state.dispatchEvent('pause');
                 }
                 bridge.pause(state.videoId);
@@ -1837,58 +1900,57 @@
             // CSS fit modes can change without resizing the video element.
             proxyState._boundUpdatePosition();
             const previousTime = proxyState._currentTime;
-            let seekCompleted = false;
+            const previousReadyState = proxyState._readyState;
+            const previousDuration = proxyState._duration;
+            const previousBuffered = proxyState._buffered;
+            const previousPaused = proxyState._paused;
+            const ended = state.ended && !proxyState._ended;
             if (state.seekable !== undefined) proxyState._seekable = state.seekable;
-            if (state.currentTime !== undefined) {
-                if (proxyState._seeking) {
-                    if (state.seeked) {
-                        proxyState._seeking = false;
-                        proxyState._seekCompletedAt = Date.now();
-                        seekCompleted = true;
-                    }
-                } else {
-                    const time = state.currentTime / 1000;
-                    const rejectZero = proxyState._seekCompletedAt > 0 &&
-                        Date.now() - proxyState._seekCompletedAt < 1500 && time < 1 && previousTime > 5;
-                    if (!rejectZero) proxyState._currentTime = time;
-                }
-            }
-            if (state.duration !== undefined && proxyState._duration !== state.duration / 1000) {
-                proxyState._duration = state.duration / 1000;
-                proxyState.dispatchEvent('durationchange');
-            }
-            if (state.buffered !== undefined && proxyState._buffered !== state.buffered / 1000) {
-                proxyState._buffered = state.buffered / 1000;
-                proxyState.dispatchEvent('progress');
-            }
-            if (state.paused !== undefined && proxyState._paused !== state.paused) {
-                proxyState._paused = state.paused;
-                proxyState.dispatchEvent(state.paused ? 'pause' : 'play');
-            }
-            if (state.ended && !proxyState._ended) {
-                proxyState._ended = true;
-                proxyState._paused = true;
-                proxyState.dispatchEvent('ended');
-            }
-            if (state.readyState !== undefined) {
-                const previousReadyState = proxyState._readyState;
-                proxyState._readyState = state.readyState;
-                if (proxyState._seeking && previousReadyState <= 2 && state.readyState >= 4) {
+            if (state.duration !== undefined) proxyState._duration = state.duration / 1000;
+            if (state.buffered !== undefined) proxyState._buffered = state.buffered / 1000;
+            if (state.paused !== undefined) proxyState._paused = state.paused;
+            if (state.readyState !== undefined) proxyState._readyState = state.readyState;
+
+            let seekCompleted = false;
+            if (proxyState._seeking) {
+                // seekTo echoes the requested milliseconds before asking ExoPlayer
+                // to seek. Ignore completions still queued for an earlier request.
+                if (state.currentTime === Math.floor(previousTime * 1000)) proxyState._seekAcknowledged = true;
+                const becameReady = previousReadyState <= 2 && state.readyState >= 4;
+                if (proxyState._seekAcknowledged && (state.seeked || becameReady || ended)) {
                     proxyState._seeking = false;
-                    proxyState._seekCompletedAt = Date.now();
+                    proxyState._seekCompletedAt = performance.now();
                     seekCompleted = true;
                 }
+            } else if (!state.seeked && !proxyState._error && !proxyState._ended && Number.isFinite(state.currentTime)) {
+                const time = state.currentTime / 1000;
+                const rejectZero = performance.now() - proxyState._seekCompletedAt < 1500 && time < 1 && previousTime > 5;
+                if (!rejectZero) proxyState._currentTime = proxyState.clampTime(time);
+            }
+            if (ended) {
+                proxyState._ended = true;
+                proxyState._paused = true;
+                if (proxyState._duration > 0) proxyState._currentTime = proxyState._duration;
+            }
+            // Publish the clock before any synchronous listener can read it or seek again.
+            const timeChanged = previousTime !== proxyState._currentTime;
+            proxyState.syncClock(timeChanged ? proxyState._currentTime : null);
+            if (previousDuration !== proxyState._duration) proxyState.dispatchEvent('durationchange');
+            if (previousBuffered !== proxyState._buffered) proxyState.dispatchEvent('progress');
+            if (previousPaused !== proxyState._paused) proxyState.dispatchEvent(proxyState._paused ? 'pause' : 'play');
+            if (ended) proxyState.dispatchEvent('ended');
+            if (state.readyState !== undefined) {
                 if (previousReadyState < 1 && state.readyState >= 1) proxyState.dispatchEvent('loadedmetadata');
                 if (previousReadyState < 2 && state.readyState >= 2) proxyState.dispatchEvent('loadeddata');
                 if (previousReadyState < 3 && state.readyState >= 3) proxyState.dispatchEvent('canplay');
                 if (previousReadyState < 4 && state.readyState >= 4) proxyState.dispatchEvent('canplaythrough');
             }
             if (seekCompleted) proxyState.dispatchEvent('seeked');
-            if (seekCompleted || previousTime !== proxyState._currentTime) {
+            if (seekCompleted || timeChanged) {
                 proxyState.dispatchEvent('timeupdate');
                 proxyState._textTrackList._checkCueChanges();
             }
-            const playing = !proxyState._paused && !proxyState._ended && !proxyState._buffering && proxyState._readyState >= 3;
+            const playing = proxyState.playing;
             if (playing && !proxyState._playing) {
                 proxyState.dispatchEvent('playing');
                 proxyState.settlePlayPromises();
@@ -1899,9 +1961,11 @@
         onBuffering(videoId, isBuffering) {
             const proxyState = proxiedVideos.get(videoId);
             if (!proxyState || !proxyState.isProxied) return;
-            if (isBuffering && !proxyState._buffering && !proxyState._paused) proxyState.dispatchEvent('waiting');
+            const waiting = isBuffering && !proxyState._buffering && !proxyState._paused;
             proxyState._buffering = isBuffering;
             if (isBuffering) proxyState._playing = false;
+            proxyState.syncClock();
+            if (waiting) proxyState.dispatchEvent('waiting');
         },
 
         /**
@@ -1923,6 +1987,7 @@
             proxyState.settlePlayPromises(new DOMException(errorMessage, 'NotSupportedError'));
             proxyState._playing = false;
             proxyState._seeking = false;
+            proxyState.syncClock();
             proxyState.dispatchEvent('error');
         },
 
