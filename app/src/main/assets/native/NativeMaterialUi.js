@@ -249,9 +249,17 @@
         }
         /* Keep the same measured Web toolbar at both anchors. The Android
            outline reveals the reserved inset continuously as the sheet rises. */
-        :root.layout-mobile body #itemDetailPage.itemDetailSheet.nativeDetailContent {
+        :root.layout-mobile body #itemDetailPage.itemDetailSheet:is(.nativeDetailContent, [data-android-leaving-sheet]) {
             --sheet-toolbar-height: calc(52px + env(safe-area-inset-top, 0px)) !important;
         }
+        :root.layout-mobile body #itemDetailPage.itemDetailSheet[data-android-leaving-sheet] {
+            height: 100dvh;
+            top: 0;
+            bottom: auto;
+            border-radius: 0;
+            pointer-events: none;
+        }
+        [data-android-leaving-sheet] .detailSheetHandle { visibility: hidden; }
         /* The native sheet draws this strip at its original viewport coordinates. */
         :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent) .appfooter.musicFooter {
             translate: none !important;
@@ -636,6 +644,26 @@
         })) pendingDetail = { kind, id, time: performance.now() };
     }, true);
 
+    // On forward navigation viewhide can precede the destination's first
+    // render by a full metadata request. Keep the outgoing sheet at its native
+    // size until the router hides it, including across a Series to Season redirect.
+    function handOffDetail(view, id) {
+        const handoff = () => send('detailCommand', id, { action: 'handoff' });
+        if (!view.isConnected || view.classList.contains('hide')) return queueMicrotask(handoff);
+        view.setAttribute('data-android-leaving-sheet', '');
+        const finish = () => {
+            observer.disconnect();
+            clearTimeout(timeout);
+            view.removeAttribute('data-android-leaving-sheet');
+            handoff();
+        };
+        const observer = new MutationObserver(() => {
+            if (view.matches('.hide,.nativeDetailPending')) finish();
+        });
+        const timeout = setTimeout(finish, 2500);
+        observer.observe(view, { attributes: true, attributeFilter: ['class'] });
+    }
+
     function openDetail(kind, change, resumeId, expanded) {
         if (!available() || request || sheet || reduced.matches || window.visualViewport?.scale !== 1 ||
             !detailKinds.includes(kind)) return;
@@ -651,7 +679,7 @@
             if (detail?.id === id) send('detailCommand', id, { action, value });
         };
         let timer = setTimeout(() => notify('fallback'), 1600);
-        let previewObserver, previewTimer;
+        let previewObserver, previewTimer, view;
         let enteringPlayback = false;
         function stopPreview() {
             previewObserver?.disconnect();
@@ -662,7 +690,7 @@
             command('show');
         }
         function awaitContent() {
-            const view = document.querySelector('.nativeDetailContent:not(.hide)');
+            view = document.querySelector('.nativeDetailContent:not(.hide)');
             if (!view?.hasAttribute('data-card-detail-preview')) return showContent();
             previewObserver = new MutationObserver(showContent);
             previewObserver.observe(view, { attributes: true, attributeFilter: ['data-card-detail-preview'] });
@@ -684,6 +712,8 @@
                     send('detailCommand', id, { action: 'restore' });
                     requestAnimationFrame(() => root.removeAttribute('data-android-restoring-sheet'));
                 });
+            } else if (view && (view.classList.contains('hide') || document.querySelector('.itemDetailPage.view-preparing'))) {
+                handOffDetail(view, id);
             } else {
                 command('release');
             }

@@ -114,7 +114,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         }
     }
     private val timeout = Runnable { fallback() }
-    private val playbackTimeout = Runnable { reset() }
+    private val handoffTimeout = Runnable { reset() }
 
     internal fun cancelPreview() {
         if (onState == null && pending != null) reset()
@@ -260,21 +260,23 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
             }
             "close" -> close()
             "restore" -> restorePage()
-            "playback" -> handOffPlayback()
+            "playback", "handoff" -> handOffViewport(action == "playback")
             "release" -> reset()
         }
     }
 
     // The current WebView buffer still relies on the native sheet offset. Remove
     // the offset and outline together on the first draw of the fullscreen DOM.
-    private fun handOffPlayback() {
+    private fun handOffViewport(enteringPlayback: Boolean) {
         val session = onState
-        playbackOrigin = backdrop?.let { PlaybackOrigin(token, it, web.width, web.height) }
+        if (enteringPlayback) {
+            playbackOrigin = backdrop?.let { PlaybackOrigin(token, it, web.width, web.height) }
+        }
         removeCallbacks(timeout)
         stopAnimation()
         clearGesture()
         locked = true
-        postDelayed(playbackTimeout, 450)
+        postDelayed(handoffTimeout, 450)
         web.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
             override fun onComplete(requestId: Long) {
                 if (session === onState) reset()
@@ -326,7 +328,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
 
     internal fun reset() {
         removeCallbacks(discardCapture)
-        removeCallbacks(playbackTimeout)
+        removeCallbacks(handoffTimeout)
         pending = null
         if (onState == null && backdrop == null) return
         onState = null
