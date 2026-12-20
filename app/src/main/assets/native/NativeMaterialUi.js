@@ -618,7 +618,11 @@
         if (early?.libraryHash && event.target.closest('.materialBottomNavigation')) cancelArtwork(early.id);
         const card = event.target.closest('.card[data-type],.listItem[data-type]');
         const kind = card?.dataset.type;
-        if (!detailKinds.includes(kind) || event.target.closest('[data-action]')?.dataset.action !== 'link' ||
+        const link = event.target.closest('[data-action]')?.dataset;
+        // An episode card's series title links to a different item. Only
+        // preview the card when the activated link actually opens that item.
+        if (!detailKinds.includes(kind) || link?.action !== 'link' ||
+            (link.type && link.type !== kind) || (link.id && link.id !== card.dataset.id) ||
             !canAnimate() || document.querySelector('.dialogContainer')) return;
         const id = ++serial;
         const rect = card.querySelector('.cardImageContainer,.listItemImage')?.getBoundingClientRect();
