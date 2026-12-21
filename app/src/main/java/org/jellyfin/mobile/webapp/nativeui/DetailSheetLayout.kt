@@ -9,7 +9,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
@@ -79,6 +78,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private class PlaybackOrigin(val id: Int, val image: Bitmap, val width: Int, val height: Int)
     private var playbackOrigin: PlaybackOrigin? = null
     private var resuming: Bitmap? = null
+    private var resumeFrame: Bitmap? = null
     private var preview: DetailPreview? = null
     private var previewFade: ValueAnimator? = null
     private var previewAlpha = 255
@@ -129,22 +129,12 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         pending = request
         removeCallbacks(discardCapture)
         postDelayed(discardCapture, 1450)
-        // A bounded, in-memory copy of the page underneath; never capture while dragging.
-        val scale = min(1f, 1280f / maxOf(web.width, web.height))
-        val bitmap = Bitmap.createBitmap(
-            (web.width * scale).roundToInt().coerceAtLeast(1),
-            (web.height * scale).roundToInt().coerceAtLeast(1),
-            Bitmap.Config.ARGB_8888,
-        )
-        val p = IntArray(2)
-        web.getLocationInWindow(p)
-        val bounds = Rect(p[0], p[1], p[0] + web.width, p[1] + web.height)
-        PixelCopy.request(window, bounds, bitmap, { status ->
-            if (request !== pending) return@request
-            if (status != PixelCopy.SUCCESS) {
+        web.copyWindowFrame(window) { bitmap ->
+            if (request !== pending) return@copyWindowFrame
+            if (bitmap == null) {
                 pending = null
                 if (token == id && onState != null) fallback()
-                return@request
+                return@copyWindowFrame
             }
             request.bitmap = bitmap
             // Draw a non-interactive preview from the tapped card as soon as the
@@ -157,7 +147,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
                 enter(bitmap)
             }
             if (token == id && onState != null) present(request)
-        }, handler)
+        }
     }
 
     internal fun prepare(
@@ -184,7 +174,15 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
             onState = change
             muted = handleColor
             postDelayed(timeout, 1000)
-            change("ready")
+            // The full-height DOM can arrive before its native offset. Hold the
+            // settled Web sheet through that gap, then reveal both changes together.
+            web.copyWindowFrame(window) { image ->
+                if (onState !== change || resuming == null) return@copyWindowFrame
+                if (image == null) return@copyWindowFrame fallback()
+                resumeFrame = image
+                invalidate()
+                change("ready")
+            }
             return
         }
         if (pending?.id != id) capture(window, id)
@@ -235,6 +233,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
                         if (resuming != null) {
                             backdrop = resuming
                             resuming = null
+                            resumeFrame = null
                             previewAlpha = 0
                             web.outlineProvider = outline
                             web.clipToOutline = true
@@ -333,6 +332,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         if (onState == null && backdrop == null) return
         onState = null
         resuming = null
+        resumeFrame = null
         musicOverDetail = false
         removeCallbacks(timeout)
         stopAnimation()
@@ -423,6 +423,13 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     override fun dispatchDraw(canvas: Canvas) {
         if (music?.draw(canvas) { super.dispatchDraw(canvas) } == true) return
         if (musicOverDetail) return super.dispatchDraw(canvas)
+        resumeFrame?.let {
+            super.dispatchDraw(canvas)
+            destination.set(web.left, web.top, web.right, web.bottom)
+            paint.alpha = 255
+            canvas.drawBitmap(it, null, destination, paint)
+            return
+        }
         val image = backdrop ?: return super.dispatchDraw(canvas)
         val progress = ((web.height - offset) / (web.height - peek)).coerceIn(0f, 1f)
         destination.set(web.left, web.top, web.right, web.bottom)
