@@ -15,7 +15,7 @@
         !document.querySelector('.mainAnimatedPage:not(.hide,.view-preparing)[data-properties~="fullscreen"], .videoPlayerContainer:not(.hide) video:not([hidden])');
     let enabled = false, connected = false;
     let serial = 0;
-    let motion, bar, sheet, frame, request, early, detail, playbackCover;
+    let motion, bar, sheet, frame, request, early, detail, playbackCover, returnTimer;
     const ignored = new WeakSet();
 
     function send(type, id = 0, args = {}) {
@@ -773,31 +773,61 @@
         };
     }
 
+    function endReturn(id) {
+        if (id && root.dataset.androidPlaybackReturn !== String(id)) return;
+        clearTimeout(returnTimer);
+        delete root.dataset.androidPlaybackReturn;
+    }
+
     window.JellyfinNativeMaterial = Object.freeze({
         preparePlayback() {
             detail?.notify('playback');
         },
-        waitForPlaybackCover(rotationFinished) {
+        cachePlaybackOrigin(rect, sheet) {
+            if (!mobile() || document.hidden || reduced.matches || window.visualViewport?.scale !== 1) return;
+            const id = ++serial;
+            const { x, y, width, height } = rect;
+            if (send('playbackOrigin', id, { sheet, width: viewportWidth(), art: { x, y, width, height } })) return id;
+        },
+        waitForPlaybackCover(rotationFinished, origin, finished) {
             if (!mobile() || document.hidden) return;
             playbackCover?.finish();
             const id = ++serial;
+            // Keep the DOM marker for the router and sheet, but don't paint a
+            // second poster behind the native animation. A cache miss restores
+            // the Web cover before requesting its normal frame acknowledgement.
+            const cover = origin && document.querySelector('.videoPlaybackReturn');
+            if (cover) {
+                cover.style.visibility = 'hidden';
+                endReturn();
+                root.dataset.androidPlaybackReturn = String(id);
+                returnTimer = setTimeout(() => endReturn(id), 3000);
+            }
             return new Promise(resolve => {
-                const finish = () => {
+                const finish = cached => {
                     clearTimeout(timer);
                     document.removeEventListener('visibilitychange', finish);
                     playbackCover = undefined;
-                    resolve();
+                    if (cover && cached !== true) {
+                        endReturn(id);
+                        cover.style.removeProperty('visibility');
+                    }
+                    resolve(cached === true);
+                };
+                const retry = () => {
+                    if (cover) cover.style.removeProperty('visibility');
+                    if (!send('playbackCover', id, { rotating: !!rotationFinished })) finish();
                 };
                 // Restoring Home can take over 500 ms to commit. Let the native
                 // frame callback release the video, with a fallback if it is lost.
                 const timer = setTimeout(finish, 1500);
                 document.addEventListener('visibilitychange', finish);
-                playbackCover = { id, finish };
-                if (!send('playbackCover', id, { rotating: !!rotationFinished })) {
+                playbackCover = { id, finish, retry };
+                if (!send('playbackCover', id, { rotating: !!rotationFinished, origin })) {
                     finish();
-                } else if (rotationFinished) {
+                } else if (finished || rotationFinished) {
                     // The router resolves this on completion or cancellation.
-                    rotationFinished.then(() => send('playbackRelease', id));
+                    (finished || rotationFinished).then(() => send('playbackRelease', id));
                 }
             });
         },
@@ -827,6 +857,7 @@
             music?.release();
             hideMini();
             playbackCover?.finish();
+            endReturn();
             detail?.notify('fallback');
             cancelArtwork(early?.id);
             request?.end(-1);
@@ -849,7 +880,9 @@
             if (type === 'music.closed') music.closed();
             if (type === 'music.fallback') music.release();
         }
-        if (type === 'playbackCovered' && playbackCover?.id === id) playbackCover.finish();
+        if (type === 'playbackMiss' && playbackCover?.id === id) playbackCover.retry();
+        if (type === 'playbackFinished') endReturn(id);
+        if (type === 'playbackCovered' && playbackCover?.id === id) playbackCover.finish(index === 1);
         if (type.startsWith('detail.') && detail?.id === id) detail.notify(type.slice(7));
         if (type === 'fallback') {
             request?.end(null);

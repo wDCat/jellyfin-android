@@ -157,6 +157,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         handleColor: Int,
         resumeId: Int,
         expanded: Boolean,
+        savedFrame: Bitmap?,
         change: (String) -> Unit,
     ) {
         val saved = playbackOrigin
@@ -174,6 +175,12 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
             onState = change
             muted = handleColor
             postDelayed(timeout, 1000)
+            if (savedFrame != null) {
+                resumeFrame = savedFrame
+                invalidate()
+                change("ready")
+                return
+            }
             // The full-height DOM can arrive before its native offset. Hold the
             // settled Web sheet through that gap, then reveal both changes together.
             web.copyWindowFrame(window) { image ->

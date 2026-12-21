@@ -286,7 +286,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
         nativeUi = NativeMaterialUi.install(
             requireActivity(), this, webViewBinding!!.nativeUiOverlay, server.hostname, appPreferences.nativeMaterialUi,
-        )
+        ) { videoOverlayManager?.visiblePlaybackSurface() }
         appPreferences.registerListener(nativeUiPreference)
         loadWithHosts(this)
     }

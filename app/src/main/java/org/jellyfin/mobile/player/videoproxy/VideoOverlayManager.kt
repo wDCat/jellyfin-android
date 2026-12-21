@@ -498,6 +498,9 @@ class VideoOverlayManager(
     /** True while a SurfaceView is showing and the window must stay translucent. */
     fun isOverlayCompositingActive(): Boolean = hasVisibleVideoOverlay
 
+    internal fun visiblePlaybackSurface(): SurfaceView? =
+        surfaceViews.values.singleOrNull { it.isShown && it.holder.surface.isValid }
+
     /**
      * Set fullscreen mode.
      */

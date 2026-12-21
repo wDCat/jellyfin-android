@@ -3,6 +3,7 @@ package org.jellyfin.mobile.webapp.nativeui
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.net.Uri
+import android.view.SurfaceView
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.webkit.JavaScriptReplyProxy
@@ -19,10 +20,12 @@ internal class NativeMaterialUi private constructor(
     private val web: WebView,
     overlay: FrameLayout,
     private var enabled: Boolean,
+    videoSurface: () -> SurfaceView?,
 ) {
     private var page: JavaScriptReplyProxy? = null
     private var released = false
-    private val playbackCover = PlaybackCover(activity.window, web, overlay)
+    private val playbackCover = PlaybackCover(activity.window, web, overlay, videoSurface)
+    val playbackAnimationEnd get() = playbackCover.animationEnd
     private val motion = PageMotion(activity.window, web, overlay, ::reply)
     private val controls = MaterialControls(activity, web, overlay, ::reply)
     private val detail = web.parent as DetailSheetLayout
@@ -73,16 +76,22 @@ internal class NativeMaterialUi private constructor(
                     motion.cancel()
                     detail.prepare(
                         activity.window, id, data.getInt("surface"), data.getInt("muted"),
-                        data.optInt("resumeId"), data.optBoolean("expanded"),
+                        data.optInt("resumeId"), data.optBoolean("expanded"), playbackCover.sheetFrame,
                     ) { state ->
                         reply("detail.$state", id, 0)
                     }
                 }
                 "detailCommand" -> detail.command(id, data.getString("action"), data.optBoolean("value"))
-                "playbackCover" -> playbackCover.prepare(id, data.optBoolean("rotating")) {
-                    if (page === sender && enabled) reply("playbackCovered", id, 0)
+                "playbackOrigin" -> playbackCover.capture(id, data)
+                "playbackCover" -> playbackCover.prepare(id, data) { cached ->
+                    if (page === sender && enabled) {
+                        if (cached == null) reply("playbackMiss", id, 0)
+                        else reply("playbackCovered", id, if (cached) 1 else 0)
+                    }
                 }
-                "playbackRelease" -> playbackCover.finish(id)
+                "playbackRelease" -> playbackCover.finish(id) {
+                    if (page === sender && enabled) reply("playbackFinished", id, 0)
+                }
                 "navigation" -> controls.navigation(data)
                 "hide" -> controls.hideNavigation()
                 "sheet" -> controls.sheet(data)
@@ -139,13 +148,20 @@ internal class NativeMaterialUi private constructor(
     companion object {
         private const val BRIDGE = "JellyfinMaterialUi"
 
-        fun install(activity: Activity, web: WebView, overlay: FrameLayout, server: String, enabled: Boolean): NativeMaterialUi? {
+        fun install(
+            activity: Activity,
+            web: WebView,
+            overlay: FrameLayout,
+            server: String,
+            enabled: Boolean,
+            videoSurface: () -> SurfaceView?,
+        ): NativeMaterialUi? {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return null
             val uri = Uri.parse(server)
             if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) return null
             val origin = "${uri.scheme}://${uri.encodedAuthority}"
             if ('*' in origin) return null
-            val ui = NativeMaterialUi(activity, web, overlay, enabled)
+            val ui = NativeMaterialUi(activity, web, overlay, enabled, videoSurface)
             try {
                 WebViewCompat.addWebMessageListener(web, BRIDGE, setOf(origin)) { _, message, _, mainFrame, sender ->
                     if (mainFrame && message.type == WebMessageCompat.TYPE_STRING) {
