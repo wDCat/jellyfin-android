@@ -148,7 +148,7 @@
         return startArtwork(from, { returning, hint, originId, series });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series }) {
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titleBounds }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
@@ -156,11 +156,11 @@
         const palette = theme();
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
-            navTop: navTop || undefined, remember: !returning && !libraryHash, color: palette.surface,
+            navTop: navTop || undefined, remember: !returning && !libraryHash && !titleBounds, color: palette.surface, titleBounds,
             preview: preview && { ...preview, ink: palette.text }, series
         })) return;
-        early = { id, libraryHash, series, sourceHash: location.hash,
-            timer: setTimeout(() => cancelArtwork(id), libraryHash ? 1800 : 650) };
+        early = { id, libraryHash, series, titleBounds, sourceHash: location.hash,
+            timer: setTimeout(() => cancelArtwork(id), titleBounds ? 3500 : libraryHash ? 1800 : 650) };
         return id;
     }
 
@@ -171,8 +171,9 @@
             '.itemDetailPage:not(.hide,.view-preparing):is([data-detail-item-type="Series"],[data-detail-item-type="Season"])'
         );
         const openingLibrary = !art && early?.libraryHash === location.hash;
-        const reuse = early && (openingLibrary || early.id === art?.startId);
-        const nativeBar = (reuse && early.series) || (art?.returning && art.originId !== undefined);
+        const openingTitle = !art && !!early?.titleBounds && root.dataset.pageTransition !== 'backward';
+        const reuse = early && (openingLibrary || openingTitle || early.id === art?.startId);
+        const nativeBar = (reuse && (early.series || openingTitle)) || (art?.returning && art.originId !== undefined);
         const id = reuse ? early.id : ++serial;
         if (reuse) {
             clearArtwork();
@@ -221,7 +222,7 @@
         } };
         // PixelCopy reads the queued window buffer. The new DOM can commit immediately;
         // only ordinary page fades need an opaque cover before the swap.
-        if (openingLibrary || art?.from || art?.returning || seasonReturn) motion.covered();
+        if (openingLibrary || openingTitle || art?.from || art?.returning || seasonReturn) motion.covered();
         ready.catch(skipTransition);
         return { ready, finished, updateCallbackDone, skipTransition };
     }
@@ -244,7 +245,8 @@
             transition: none !important;
         }
         /* Home releases its header before the detail controller clears the old tabs. */
-        :root[data-android-restoring-bar][data-container-transition="enter"] .skinHeader .headerTabs {
+        :root[data-android-restoring-bar][data-container-transition="enter"] .skinHeader .headerTabs,
+        :root[data-android-restoring-bar]:has(.itemDetailPage:not(.hide,.view-preparing)) .skinHeader .headerTabs {
             display: none !important;
         }
         /* Keep the same measured Web toolbar at both anchors. The Android
@@ -581,14 +583,42 @@
         });
     }
 
+    // A Series redirect can bypass transition() via the router's peer fade.
+    // An open sheet also suppresses router motion. Both still signal the DOM
+    // swap here. Normal transitions have already consumed the capture.
+    document.addEventListener('viewbeforereveal', event => {
+        if (!early?.titleBounds) return;
+        if (!canAnimate() || !event.target.matches('.itemDetailPage:is([data-detail-item-type="Series"],[data-detail-item-type="Season"])')) {
+            return cancelArtwork(early.id);
+        }
+        transition(() => {});
+    }, true);
+
+    // Let a new gesture interrupt a pending lookup before it can scroll the
+    // live page behind the captured frame.
+    document.addEventListener('pointerdown', () => {
+        if (early?.titleBounds) cancelArtwork(early.id);
+    }, true);
+
     // Capture the outgoing page in parallel with the route lookup. Never send image
     // data to JS. A non-navigation, another click or a late route expires the token.
     const detailKinds = ['Movie', 'Episode', 'MusicAlbum'];
     let pendingDetail;
     document.addEventListener('click', event => {
         pendingDetail = null;
-        if (!connected || detail || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        if (early?.titleBounds) cancelArtwork(early.id);
+        if (!connected || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
             event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+        const actionLink = event.target.closest('[data-action]');
+        const link = actionLink?.dataset;
+        if (!early?.libraryHash && link?.action === 'link' && (link.type === 'Series' || link.type === 'Season') &&
+            actionLink.closest('.homePage .card[data-type="Episode"],.itemDetailSheet[data-detail-item-type="Episode"] .nameContainer') &&
+            canAnimate() && !document.querySelector('.dialogContainer')) {
+            const { x, y, width, height } = actionLink.getBoundingClientRect();
+            if (width && height) startArtwork(undefined, { titleBounds: { x, y, width, height } });
+            return;
+        }
+        if (detail) return;
         const library = event.target.closest('.homePage [data-home-section="smalllibrarytiles"] .card, .homePage .homeLibraryButton');
         // A second tap may start on Home and deliver its click to the new grid.
         // Don't push a duplicate history entry or activate an obscured control.
@@ -626,7 +656,6 @@
         if (early?.libraryHash && event.target.closest('.materialBottomNavigation')) cancelArtwork(early.id);
         const card = event.target.closest('.card[data-type],.listItem[data-type]');
         const kind = card?.dataset.type;
-        const link = event.target.closest('[data-action]')?.dataset;
         // An episode card's series title links to a different item. Only
         // preview the card when the activated link actually opens that item.
         if (!detailKinds.includes(kind) || link?.action !== 'link' ||

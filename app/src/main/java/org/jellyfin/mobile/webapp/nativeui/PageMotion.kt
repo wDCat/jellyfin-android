@@ -71,6 +71,7 @@ internal class PageMotion(
         private var returning = false
         private var preview: LibraryPreview? = null
         private var openingSeries = false
+        private var openingTitle = false
         private val openingLibrary get() = preview != null
         private var entrance: Origin? = null
         private var poster: Bitmap? = null
@@ -108,11 +109,25 @@ internal class PageMotion(
         }
 
         fun begin(data: JSONObject) {
+            openingTitle = data.has("titleBounds")
             x = web.x
-            y = web.y
+            y = if (openingTitle) web.top.toFloat() else web.y
             uiHost.addView(this, 0, FrameLayout.LayoutParams(web.width, web.height))
-            web.postDelayed(timeout, if (data.has("preview")) 4000 else 1100)
+            web.postDelayed(timeout, if (data.has("preview") || openingTitle) 4000 else 1100)
             val ratio = viewportWidth / data.getDouble("width").toFloat()
+            if (openingTitle) {
+                // The title is in WebView coordinates, but the outgoing image
+                // includes the native sheet and the dimmed page behind it.
+                rect.set(bounds(data.optJSONObject("titleBounds"), ratio) ?: return finish())
+                rect.offset(0f, web.translationY)
+                viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
+                if (!rect.intersect(viewport)) return finish()
+                val padding = resources.displayMetrics.density * 8f
+                rect.inset(-padding, -padding / 2f)
+                snapshot(null, null)
+                animator = animateFrames(180, { mask = it }) {}
+                return
+            }
             val area = data.optJSONObject("art")
             card = area != null
             returning = data.optBoolean("returning")
@@ -189,11 +204,12 @@ internal class PageMotion(
             )
             val offset = IntArray(2)
             web.getLocationInWindow(offset)
+            if (openingTitle) offset[1] -= web.translationY.roundToInt()
             val bounds = Rect(offset[0], offset[1], offset[0] + web.width, offset[1] + web.height)
             PixelCopy.request(window, bounds, bitmap, { status ->
                 if (active !== this || arrived) return@request
                 if (status != PixelCopy.SUCCESS) {
-                    if (openingSeries) finish()
+                    if (openingSeries || openingTitle) finish()
                     return@request
                 }
                 if (navTop != null && from != null) {
@@ -255,6 +271,11 @@ internal class PageMotion(
         fun reveal(data: JSONObject) {
             if (committed) return
             committed = true
+            if (openingTitle) {
+                isClickable = true
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                invalidate()
+            }
             if (card && !openingLibrary) {
                 val ratio = viewportWidth / data.getDouble("width").toFloat()
                 val area = data.optJSONObject("art")
@@ -280,6 +301,11 @@ internal class PageMotion(
                         if (active !== this@Run) return@postOnAnimation
                         drawn = true
                         when {
+                            openingTitle -> {
+                                if (departure == null) return@postOnAnimation finish()
+                                stopAnimator()
+                                animator = animateFrames(400, { expansion = it }, ::finish)
+                            }
                             returning || card -> handoff()
                             else -> animator = animateFrames(180, { mask = 1f - it }, ::finish)
                         }
@@ -361,7 +387,7 @@ internal class PageMotion(
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = millis
                 interpolator = when {
-                    openingSeries -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
+                    openingSeries || openingTitle -> PathInterpolator(0.32f, 0f, 0.22f, 1f)
                     openingLibrary -> PathInterpolator(0.28f, 0f, 0.2f, 1f)
                     returning -> PathInterpolator(0.25f, 0f, 0.25f, 1f)
                     else -> PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -516,7 +542,35 @@ internal class PageMotion(
             drawSavedBar(canvas, saved, expansion)
         }
 
+        // A parent title has no matching poster. Expand a rounded window
+        // onto the live destination without stretching the episode artwork.
+        private fun drawTitle(canvas: Canvas) {
+            val image = departure ?: return
+            val remaining = 1f - expansion
+            surface.set(
+                rect.left * remaining, rect.top * remaining,
+                width + (rect.right - width) * remaining, height + (rect.bottom - height) * remaining,
+            )
+            val corner = minOf(surface.height() / 2f, resources.displayMetrics.density * 28f * remaining)
+            clip.rewind()
+            clip.addRoundRect(surface, corner, corner, Path.Direction.CW)
+            // Hold the captured palette while the router loads the season.
+            // Dim around the pressed link, then reveal the new page inside it.
+            paint.alpha = 255
+            if (expansion == 0f) canvas.drawBitmap(image, null, viewport, paint)
+            canvas.save()
+            canvas.clipOutPath(clip)
+            if (expansion > 0f) canvas.drawBitmap(image, null, viewport, paint)
+            canvas.drawColor((64 * maxOf(mask, expansion)).roundToInt() shl 24)
+            canvas.restore()
+            if (expansion == 0f) return
+            paint.color = color
+            paint.alpha = (255 * remaining * remaining).roundToInt()
+            canvas.drawRoundRect(surface, corner, corner, paint)
+        }
+
         override fun onDraw(canvas: Canvas) {
+            if (openingTitle) return drawTitle(canvas)
             val saved = entrance
             if (returning) {
                 drawDeparture(canvas)
