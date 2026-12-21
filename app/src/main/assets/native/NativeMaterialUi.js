@@ -777,7 +777,7 @@
         preparePlayback() {
             detail?.notify('playback');
         },
-        waitForPlaybackCover() {
+        waitForPlaybackCover(rotationFinished) {
             if (!mobile() || document.hidden) return;
             playbackCover?.finish();
             const id = ++serial;
@@ -788,12 +788,17 @@
                     playbackCover = undefined;
                     resolve();
                 };
-                // Hidden views stop submitting frames. The timer only guards a
-                // lost callback, and does not set the normal transition timing.
-                const timer = setTimeout(finish, 500);
+                // Restoring Home can take over 500 ms to commit. Let the native
+                // frame callback release the video, with a fallback if it is lost.
+                const timer = setTimeout(finish, 1500);
                 document.addEventListener('visibilitychange', finish);
                 playbackCover = { id, finish };
-                if (!send('playbackCover', id)) finish();
+                if (!send('playbackCover', id, { rotating: !!rotationFinished })) {
+                    finish();
+                } else if (rotationFinished) {
+                    // The router resolves this on completion or cancellation.
+                    rotationFinished.then(() => send('playbackRelease', id));
+                }
             });
         },
         connect(version) {

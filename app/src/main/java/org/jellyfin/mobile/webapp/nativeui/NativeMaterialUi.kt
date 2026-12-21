@@ -22,6 +22,7 @@ internal class NativeMaterialUi private constructor(
 ) {
     private var page: JavaScriptReplyProxy? = null
     private var released = false
+    private val playbackCover = PlaybackCover(activity.window, web, overlay)
     private val motion = PageMotion(activity.window, web, overlay, ::reply)
     private val controls = MaterialControls(activity, web, overlay, ::reply)
     private val detail = web.parent as DetailSheetLayout
@@ -78,7 +79,10 @@ internal class NativeMaterialUi private constructor(
                     }
                 }
                 "detailCommand" -> detail.command(id, data.getString("action"), data.optBoolean("value"))
-                "playbackCover" -> confirmPlaybackCover(sender, id)
+                "playbackCover" -> playbackCover.prepare(id, data.optBoolean("rotating")) {
+                    if (page === sender && enabled) reply("playbackCovered", id, 0)
+                }
+                "playbackRelease" -> playbackCover.finish(id)
                 "navigation" -> controls.navigation(data)
                 "hide" -> controls.hideNavigation()
                 "sheet" -> controls.sheet(data)
@@ -104,24 +108,6 @@ internal class NativeMaterialUi private constructor(
         }
     }
 
-    // A JS animation frame can precede WebView composition. Keep the separate
-    // video surface alive until the frame containing the return cover is submitted.
-    private fun confirmPlaybackCover(sender: JavaScriptReplyProxy, id: Int) {
-        if (!web.isShown || !web.isHardwareAccelerated) {
-            reply("playbackCovered", id, 0)
-            return
-        }
-        web.postVisualStateCallback(id.toLong(), object : WebView.VisualStateCallback() {
-            override fun onComplete(requestId: Long) {
-                if (page !== sender || !enabled || !web.isAttachedToWindow) return
-                web.viewTreeObserver.registerFrameCommitCallback {
-                    if (page === sender && enabled) reply("playbackCovered", id, 0)
-                }
-                web.invalidate()
-            }
-        })
-    }
-
     fun setEnabled(value: Boolean) {
         if (enabled == value) return
         enabled = value
@@ -130,6 +116,7 @@ internal class NativeMaterialUi private constructor(
     }
 
     private fun clear() {
+        playbackCover.clear()
         music.reset()
         detail.clear()
         controls.clear()
