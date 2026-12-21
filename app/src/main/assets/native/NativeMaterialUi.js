@@ -120,27 +120,32 @@
         }
     }
 
+    // Share the mobile poster slot between Home artwork and the placeholder
+    // shown when the user follows a title without a matching poster.
+    function seriesLayout() {
+        const width = viewportWidth(), height = window.visualViewport.height;
+        const style = getComputedStyle(root);
+        const rtl = style.direction === 'rtl';
+        const gutter = width <= 560 ? 16 : 24;
+        const poster = width * (width < 700 ? 0.3 : width < 800 ? 0.25 : 0.2);
+        const backdrop = height * (width <= 640 && height > width ? 0.18 : height <= 500 ? 0.312 : 0.24);
+        // Home can have a collapsed header. Details always use the full
+        // header plus the safe area that remains inside this WebView.
+        const header = parseFloat(style.getPropertyValue('--material-header-height')) || 80;
+        const inset = parseFloat(style.getPropertyValue('--android-safe-area-top')) || 0;
+        const top = Math.max(inset + header + 16, backdrop - poster * 0.75);
+        return { rtl, gutter, poster, top, inset };
+    }
+
     function beginArtwork(from, returning, hint, originId) {
-        // The mobile series preview has a known poster slot before the route
-        // mounts. The router still measures the actual destination at commit.
         let series = false;
         if (!returning && !hint && from.height > from.width && window.visualViewport) {
             const card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)
                 ?.closest('.homePage .card[data-type="Series"]');
             if (card) {
-                const width = viewportWidth(), height = window.visualViewport.height;
-                const style = getComputedStyle(root);
-                const rtl = style.direction === 'rtl';
-                const gutter = width <= 560 ? 16 : 24;
-                const poster = width * (width < 700 ? 0.3 : width < 800 ? 0.25 : 0.2);
-                const backdrop = height * (width <= 640 && height > width ? 0.18 : height <= 500 ? 0.312 : 0.24);
-                // Home can have a collapsed header. Details always use the full
-                // header plus the safe area that remains inside this WebView.
-                const header = parseFloat(style.getPropertyValue('--material-header-height')) || 80;
-                const inset = parseFloat(style.getPropertyValue('--android-safe-area-top')) || 0;
-                const top = Math.max(inset + header + 16, backdrop - poster * 0.75);
-                if (top + poster * 1.5 <= height) {
-                    hint = { x: rtl ? width - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
+                const { rtl, gutter, poster, top } = seriesLayout();
+                if (top + poster * 1.5 <= window.visualViewport.height) {
+                    hint = { x: rtl ? viewportWidth() - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
                     series = true;
                 }
             }
@@ -148,7 +153,7 @@
         return startArtwork(from, { returning, hint, originId, series });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titleBounds }) {
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titlePreview }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
@@ -156,11 +161,12 @@
         const palette = theme();
         if (!send('start', id, {
             width: viewportWidth(), art: from, returning, hint, originId,
-            navTop: navTop || undefined, remember: !returning && !libraryHash && !titleBounds, color: palette.surface, titleBounds,
+            navTop: navTop || undefined, remember: !returning && !libraryHash && !titlePreview, color: palette.surface,
+            titlePreview: titlePreview && { ...titlePreview, ink: palette.text, sheetKey: detail?.sheetKey },
             preview: preview && { ...preview, ink: palette.text }, series
         })) return;
-        early = { id, libraryHash, series, titleBounds, sourceHash: location.hash,
-            timer: setTimeout(() => cancelArtwork(id), titleBounds ? 3500 : libraryHash ? 1800 : 650) };
+        early = { id, libraryHash, series, titlePreview, sourceHash: location.hash,
+            timer: setTimeout(() => cancelArtwork(id), titlePreview ? 3500 : libraryHash ? 1800 : 650) };
         return id;
     }
 
@@ -171,7 +177,7 @@
             '.itemDetailPage:not(.hide,.view-preparing):is([data-detail-item-type="Series"],[data-detail-item-type="Season"])'
         );
         const openingLibrary = !art && early?.libraryHash === location.hash;
-        const openingTitle = !art && !!early?.titleBounds && root.dataset.pageTransition !== 'backward';
+        const openingTitle = !art && !!early?.titlePreview && root.dataset.pageTransition !== 'backward';
         const reuse = early && (openingLibrary || openingTitle || early.id === art?.startId);
         const nativeBar = (reuse && (early.series || openingTitle)) || (art?.returning && art.originId !== undefined);
         const id = reuse ? early.id : ++serial;
@@ -587,17 +593,11 @@
     // An open sheet also suppresses router motion. Both still signal the DOM
     // swap here. Normal transitions have already consumed the capture.
     document.addEventListener('viewbeforereveal', event => {
-        if (!early?.titleBounds) return;
+        if (!early?.titlePreview) return;
         if (!canAnimate() || !event.target.matches('.itemDetailPage:is([data-detail-item-type="Series"],[data-detail-item-type="Season"])')) {
             return cancelArtwork(early.id);
         }
         transition(() => {});
-    }, true);
-
-    // Let a new gesture interrupt a pending lookup before it can scroll the
-    // live page behind the captured frame.
-    document.addEventListener('pointerdown', () => {
-        if (early?.titleBounds) cancelArtwork(early.id);
     }, true);
 
     // Capture the outgoing page in parallel with the route lookup. Never send image
@@ -606,7 +606,7 @@
     let pendingDetail;
     document.addEventListener('click', event => {
         pendingDetail = null;
-        if (early?.titleBounds) cancelArtwork(early.id);
+        if (early?.titlePreview) cancelArtwork(early.id);
         if (!connected || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
             event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
         const actionLink = event.target.closest('[data-action]');
@@ -614,8 +614,14 @@
         if (!early?.libraryHash && link?.action === 'link' && (link.type === 'Series' || link.type === 'Season') &&
             actionLink.closest('.homePage .card[data-type="Episode"],.itemDetailSheet[data-detail-item-type="Episode"] .nameContainer') &&
             canAnimate() && !document.querySelector('.dialogContainer')) {
-            const { x, y, width, height } = actionLink.getBoundingClientRect();
-            if (width && height) startArtwork(undefined, { titleBounds: { x, y, width, height } });
+            const rect = actionLink.getBoundingClientRect();
+            const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
+            const width = Math.min(viewportWidth(), rect.right) - x;
+            const height = Math.min(window.visualViewport.height, rect.bottom) - y;
+            const name = actionLink.closest('.nameContainer')?.querySelector('.parentName') || actionLink;
+            if (width > 0 && height > 0) startArtwork(undefined, {
+                titlePreview: { ...seriesLayout(), bounds: { x, y, width, height }, title: name.textContent.trim().slice(0, 120) }
+            });
             return;
         }
         if (detail) return;
@@ -702,7 +708,10 @@
             ? pendingDetail.id : ++serial;
         pendingDetail = null;
         const { muted, surface } = theme();
-        if (!send('detail', id, { kind, muted, surface, resumeId, expanded })) return;
+        // The same episode can be opened from Home and from its season.
+        // Only a return to this history entry should reuse its background.
+        const sheetKey = kind === 'Episode' ? history.state?.key : undefined;
+        if (!send('detail', id, { kind, muted, surface, resumeId, expanded, sheetKey })) return;
         hideBar();
         const command = (action, value) => {
             if (detail?.id === id) send('detailCommand', id, { action, value });
@@ -758,7 +767,7 @@
             change(state);
             if (state === 'ready') awaitContent();
         }
-        detail = { id, notify, release };
+        detail = { id, notify, release, sheetKey };
         return {
             release,
             resume: full => openDetail(kind, change, id, full),

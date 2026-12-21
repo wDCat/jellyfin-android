@@ -77,6 +77,7 @@ internal class NativeMaterialUi private constructor(
                     detail.prepare(
                         activity.window, id, data.getInt("surface"), data.getInt("muted"),
                         data.optInt("resumeId"), data.optBoolean("expanded"), playbackCover.sheetFrame,
+                        data.optString("sheetKey"),
                     ) { state ->
                         reply("detail.$state", id, 0)
                     }
@@ -98,6 +99,7 @@ internal class NativeMaterialUi private constructor(
                 "dismiss" -> controls.dismiss(id)
                 "start" -> if (ValueAnimator.areAnimatorsEnabled() && web.isShown) {
                     detail.cancelPreview()
+                    data.optJSONObject("titlePreview")?.let { detail.rememberBackdrop(it.optString("sheetKey")) }
                     motion.start(data)
                 } else {
                     reply("skip", id, 0)

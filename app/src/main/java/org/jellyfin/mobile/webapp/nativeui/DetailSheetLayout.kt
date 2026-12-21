@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -75,6 +76,9 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private var pending: Capture? = null
     private val discardCapture = Runnable { reset() }
     private var backdrop: Bitmap? = null
+    // Keep the undimmed page under the sheet across a parent-title visit.
+    // Two entries also cover opening another episode from the season.
+    private val sheetBackdrops = LruCache<String, Bitmap>(2)
     private class PlaybackOrigin(val id: Int, val image: Bitmap, val width: Int, val height: Int)
     private var playbackOrigin: PlaybackOrigin? = null
     private var resuming: Bitmap? = null
@@ -120,6 +124,11 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         if (onState == null && pending != null) reset()
     }
 
+    internal fun rememberBackdrop(sheetKey: String) {
+        if (sheetKey.isEmpty() || onState == null || anchor == Anchor.HIDDEN) return
+        backdrop?.let { sheetBackdrops.put(sheetKey, it) }
+    }
+
     internal fun capture(window: Window, id: Int, data: JSONObject? = null) {
         music?.reset()
         playbackOrigin = null
@@ -158,6 +167,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         resumeId: Int,
         expanded: Boolean,
         savedFrame: Bitmap?,
+        sheetKey: String,
         change: (String) -> Unit,
     ) {
         val saved = playbackOrigin
@@ -192,7 +202,13 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
             }
             return
         }
-        if (pending?.id != id) capture(window, id)
+        // On Back the window still shows the season (or its loading preview).
+        // Feed the original page through the normal sheet entrance instead.
+        val original = sheetBackdrops.remove(sheetKey)
+        if (pending?.id != id) {
+            if (original == null) capture(window, id)
+            else pending = Capture(id, null).apply { bitmap = original }
+        }
         val request = pending
         if (request == null || request.id != id) {
             change("fallback")
@@ -361,6 +377,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
 
     internal fun clear() {
         playbackOrigin = null
+        sheetBackdrops.evictAll()
         reset()
     }
 
@@ -368,6 +385,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         super.onSizeChanged(w, h, oldw, oldh)
         music?.reset()
         // A captured background belongs to the original viewport only.
+        sheetBackdrops.evictAll()
         if (onState != null) fallback() else reset()
     }
 
