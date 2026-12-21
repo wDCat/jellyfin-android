@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.SurfaceView
@@ -55,10 +56,12 @@ class VideoOverlayManager(
     private val apiClient: ApiClient,
     private val deviceProfileBuilder: DeviceProfileBuilder,
     private val mediaSourceFactory: MediaSource.Factory,
+    private val playbackAnimationEnd: () -> Long = { 0L },
     private val onOverlayVisibilityChanged: (Boolean) -> Unit,
 ) : VideoProxyPlayerCallback {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingDestroy: Runnable? = null
     private val resolutionJobs = mutableMapOf<String, Job>()
     private val enhancementRequests = mutableMapOf<String, VideoProxyEvent.SetEnhancement>()
     private val fullscreenVideos = mutableSetOf<String>()
@@ -199,6 +202,7 @@ class VideoOverlayManager(
     }
 
     private fun createVideoOverlay(videoId: String) {
+        pendingDestroy?.run()
         Timber.d("Creating video overlay for $videoId (existing players: ${players.size})")
 
         // If a player already exists for this video ID, clean it up first
@@ -283,6 +287,28 @@ class VideoOverlayManager(
      * Destroy a video overlay.
      */
     private fun destroyVideoOverlay(videoId: String) {
+        val player = players[videoId] ?: return
+        val end = playbackAnimationEnd()
+        if (players.size == 1 && end > SystemClock.uptimeMillis()) {
+            // Stop sound and work now. Keep codec shutdown and window format
+            // changes off the moving part of the return, on the player thread.
+            if (pendingDestroy != null) return
+            resolutionJobs.remove(videoId)?.cancel()
+            enhancementRequests.remove(videoId)
+            player.pause()
+            val pending = Runnable {
+                pendingDestroy?.let { mainHandler.removeCallbacks(it) }
+                pendingDestroy = null
+                if (!released && players[videoId] === player) removeVideoOverlay(videoId)
+            }
+            pendingDestroy = pending
+            mainHandler.postAtTime(pending, end)
+            return
+        }
+        removeVideoOverlay(videoId)
+    }
+
+    private fun removeVideoOverlay(videoId: String) {
         enhancementRequests.remove(videoId)
         Timber.d("Destroying video overlay for $videoId")
 
@@ -777,6 +803,8 @@ class VideoOverlayManager(
     fun release() {
         callJavaScript("onBitrateIndicator", null, null)
         released = true
+        pendingDestroy?.let { mainHandler.removeCallbacks(it) }
+        pendingDestroy = null
         appPreferences.unregisterListener(preferenceListener)
         enhancementRequests.clear()
         volumeDialog?.dismiss()

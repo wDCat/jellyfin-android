@@ -174,6 +174,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
                 apiClient = apiClient,
                 deviceProfileBuilder = deviceProfileBuilder,
                 mediaSourceFactory = mediaSourceFactory,
+                playbackAnimationEnd = { nativeUi?.playbackAnimationEnd ?: 0L },
                 onOverlayVisibilityChanged = { visible -> updateVideoOverlayCompositing(webView, visible) },
             ).also { manager ->
                 manager.initialize(binding.videoOverlayContainer, binding.videoSubtitleContainer, webView)
