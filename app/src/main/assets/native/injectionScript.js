@@ -14,7 +14,12 @@
         @media (orientation: portrait) {
             /* Episode mode uses this height to align the video, controls and episode panel. */
             html body.episodeModeActive {
-                --episode-video-height: calc(min(56.25vw, 55vh) + env(safe-area-inset-top, 0px));
+                --episode-video-height: calc(min(var(--episode-content-height, 56.25vw), 55vh) + env(safe-area-inset-top, 0px));
+            }
+
+            /* Keep the picture full-width even when the height limit reserves space for episodes. */
+            body.episodeModeActive .videoPlayerContainer:not(.videoPlayerContainer-onTop) > video {
+                object-fit: cover;
             }
 
             .videoPlayerContainer {
@@ -24,6 +29,20 @@
         }
     `;
     document.head.appendChild(playbackInsets);
+
+    // The proxy exposes pixel-aspect-corrected dimensions and emits resize like HTML video.
+    function updateEpisodeHeight({ target: video }) {
+        if (!video.matches?.('.videoPlayerContainer > video')) return;
+        const { videoWidth, videoHeight } = video;
+        if (videoWidth > 0 && videoHeight > 0) {
+            document.body.style.setProperty('--episode-content-height', `${100 * videoHeight / videoWidth}vw`);
+        } else {
+            document.body.style.removeProperty('--episode-content-height');
+        }
+    }
+    for (const event of ['loadedmetadata', 'resize', 'emptied']) {
+        document.addEventListener(event, updateEpisodeHeight, true);
+    }
 
     function loadWebClient() {
         for (const script of scripts) {
