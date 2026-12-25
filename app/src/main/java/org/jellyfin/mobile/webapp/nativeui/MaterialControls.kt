@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
@@ -278,10 +280,13 @@ internal class MaterialControls(
         textSize = if (grid) 14f else 16f
         gravity = if (grid) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
         minHeight = dp(if (grid) 88 else 52)
-        setPadding(dp(if (grid) 8 else 16), dp(10), dp(8), dp(10))
+        setPadding(dp(if (grid) 4 else 16), dp(10), dp(if (grid) 4 else 8), dp(10))
         setTextColor(tint)
         isSelected = selected
         if (grid) {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP)
             val icon = libraryIcon(item.optString("icon"), selected, tint)
             icon?.setBounds(0, 0, dp(24), dp(24))
             setCompoundDrawables(null, icon, null, null)
