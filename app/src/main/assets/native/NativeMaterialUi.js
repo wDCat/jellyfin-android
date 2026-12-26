@@ -719,7 +719,7 @@
             return;
         }
         const id = ++serial;
-        const art = rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        const art = rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height, clipped: visible.clipped };
         if (send('detailCapture', id, {
             kind, width: viewportWidth(), art, title: title?.slice(0, 120), theme: theme(),
             rtl: getComputedStyle(card).direction === 'rtl'

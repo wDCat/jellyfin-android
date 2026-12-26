@@ -23,7 +23,8 @@ internal class DetailPreview(data: JSONObject, bitmap: Bitmap, width: Int, priva
     private val top = 64 * dp
     private val artWidth = width * if (data.optString("kind") == "Episode") 0.36f else 0.30f
     private val scale = bitmap.width / data.optDouble("width", width.toDouble()).coerceAtLeast(1.0)
-    private val crop = data.optJSONObject("art")?.let { area ->
+    private val artwork = data.optJSONObject("art")
+    private val crop = artwork?.takeUnless { it.optBoolean("clipped") }?.let { area ->
         fun px(key: String) = (area.optDouble(key, 0.0) * scale).toInt()
         val x = px("x")
         val y = px("y")
@@ -32,7 +33,9 @@ internal class DetailPreview(data: JSONObject, bitmap: Bitmap, width: Int, priva
                 it.left >= 0 && it.top >= 0
         }
     }
-    private val ratio = crop?.let { it.height().toFloat() / it.width() }?.coerceIn(0.5f, 1.6f) ?: 1f
+    // Keep the poster slot stable even when the visible pixels include a toolbar.
+    private val ratio = artwork?.let { it.optDouble("height") / it.optDouble("width") }
+        ?.takeIf { it.isFinite() && it > 0 }?.toFloat()?.coerceIn(0.5f, 1.6f) ?: 1f
     private val artLeft = if (rtl) right - artWidth else left
     private val art = RectF(artLeft, top, artLeft + artWidth, top + artWidth * ratio)
     private val clip = Path().apply { addRoundRect(art, 12 * dp, 12 * dp, Path.Direction.CW) }
