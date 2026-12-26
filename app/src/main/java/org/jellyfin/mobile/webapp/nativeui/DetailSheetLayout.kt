@@ -33,6 +33,14 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     private enum class Anchor { PEEK, FULL, HIDDEN }
 
     private val web get() = getChildAt(0) as WebView
+    // While an opaque page transition covers the window the WebView can
+    // still lay out and load images without submitting a second GPU scene.
+    internal var pageCovered = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     internal var miniPlayerTop: Int? = null
         set(value) {
             field = value
@@ -446,6 +454,7 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (pageCovered) return
         if (music?.draw(canvas) { super.dispatchDraw(canvas) } == true) return
         if (musicOverDetail) return super.dispatchDraw(canvas)
         resumeFrame?.let {

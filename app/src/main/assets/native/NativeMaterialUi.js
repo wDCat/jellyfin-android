@@ -137,12 +137,28 @@
         return { rtl, gutter, poster, top, inset };
     }
 
+    // A window snapshot includes the fixed bars. Only a complete, unobscured
+    // poster can be moved independently of that snapshot.
+    function visibleCard(rect) {
+        const header = document.querySelector('.skinHeader .headerTop')?.getBoundingClientRect().bottom || 0;
+        const bottom = bar?.element.getBoundingClientRect().top ?? window.visualViewport.height;
+        const x = Math.max(0, rect.x), y = Math.max(0, header, rect.y);
+        const width = Math.min(viewportWidth(), rect.x + rect.width) - x;
+        const height = Math.min(window.visualViewport.height, bottom, rect.y + rect.height) - y;
+        return { x, y, width, height, clipped: width < rect.width - 0.01 || height < rect.height - 0.01 };
+    }
+
+    function departingPoster(from) {
+        return from && !visibleCard(from).clipped ? from : undefined;
+    }
+
+    let cardOrigin;
     function beginArtwork(from, returning, hint, originId) {
-        let series = false;
+        if (!returning && early?.titlePreview?.card) return early.id;
+        let series = false, card;
         if (!returning && !hint && from.height > from.width && window.visualViewport) {
-            const card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)
-                ?.closest('.homePage .card[data-type="Series"]');
-            if (card) {
+            card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)?.closest('.card');
+            if (card?.matches('.homePage .card[data-type="Series"]')) {
                 const { rtl, gutter, poster, top } = seriesLayout();
                 if (top + poster * 1.5 <= window.visualViewport.height) {
                     hint = { x: rtl ? viewportWidth() - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
@@ -150,10 +166,10 @@
                 }
             }
         }
-        return startArtwork(from, { returning, hint, originId, series });
+        return startArtwork(returning ? departingPoster(from) : from, { returning, hint, originId, series, card });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titlePreview }) {
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titlePreview, card }) {
         if (!canAnimate()) return;
         cancelArtwork(early?.id);
         const id = ++serial;
@@ -165,7 +181,7 @@
             titlePreview: titlePreview && { ...titlePreview, ink: palette.text, sheetKey: detail?.sheetKey },
             preview: preview && { ...preview, ink: palette.text }, series
         })) return;
-        early = { id, libraryHash, series, titlePreview, sourceHash: location.hash,
+        early = { id, libraryHash, series, titlePreview, card, sourceHash: location.hash, sourceKey: history.state?.key,
             timer: setTimeout(() => cancelArtwork(id), titlePreview ? 3500 : libraryHash ? 1800 : 650) };
         return id;
     }
@@ -177,18 +193,33 @@
             '.itemDetailPage:not(.hide,.view-preparing):is([data-detail-item-type="Series"],[data-detail-item-type="Season"])'
         );
         const openingLibrary = !art && early?.libraryHash === location.hash;
-        const openingTitle = !art && !!early?.titlePreview && root.dataset.pageTransition !== 'backward';
+        // Back may arrive while the details request is still pending.
+        const reverse = !art && !!early?.titlePreview && root.dataset.pageTransition === 'backward' &&
+            early.sourceHash === location.hash && early.sourceKey === history.state?.key;
+        const openingTitle = !art && !!early?.titlePreview && (reverse || root.dataset.pageTransition !== 'backward');
         const reuse = early && (openingLibrary || openingTitle || early.id === art?.startId);
-        const nativeBar = (reuse && (early.series || openingTitle)) || (art?.returning && art.originId !== undefined);
+        // The router omits the artwork pair for heavily clipped cards. Scope
+        // the saved frame to the exact history entry that launched the preview.
+        const edgeReturn = seasonReturn && !art && cardOrigin?.key && history.state?.key === cardOrigin.key;
+        const originId = edgeReturn ? cardOrigin.id : art?.originId;
+        const returning = art?.returning || seasonReturn;
+        const nativeBar = (reuse && (early.series || early.titlePreview)) || (returning && originId !== undefined);
         const id = reuse ? early.id : ++serial;
+        const captured = reuse && early.captured;
+        const saved = cardOrigin?.id === originId ? cardOrigin : null;
+        if (saved) cardOrigin = null;
         if (reuse) {
+            if (early.card && !reverse) {
+                cardOrigin = { key: early.sourceKey, id, item: early.card.dataset.id,
+                    element: window.WeakRef && new WeakRef(early.card) };
+            }
             clearArtwork();
         } else {
             cancelArtwork(early?.id);
         }
         if (!reuse && !send('start', id, {
-            width: viewportWidth(), art: art?.from, color: theme().surface,
-            returning: art?.returning || seasonReturn, originId: art?.originId
+            width: viewportWidth(), art: returning ? departingPoster(art?.from) : art?.from,
+            color: theme().surface, returning, originId
         })) {
             const finished = Promise.resolve().then(update);
             return { ready: finished, finished, skipTransition() {} };
@@ -202,7 +233,17 @@
         // final position when WebView resumes drawing under the crossfade.
         if (nativeBar) root.setAttribute('data-android-restoring-bar', '');
         const ready = updateCallbackDone.then(() => {
-            if (motion?.id === id && !send('commit', id, { width: viewportWidth(), art: art?.to })) skipTransition();
+            if (motion?.id !== id) return;
+            let missingTarget = returning && !!art?.from && !art.to;
+            // When both ends are clipped the router has no measurements.
+            // Recheck the original node after the grid restores its scroll.
+            if (returning && !art?.from && !art?.to && saved?.element) {
+                const card = saved.element.deref();
+                const rect = card?.querySelector('.cardImageContainer')?.getBoundingClientRect();
+                const visible = rect && visibleCard(rect);
+                missingTarget = !visible || visible.width <= 0 || visible.height <= 0 || card.dataset.id !== saved.item;
+            }
+            if (!send('commit', id, { width: viewportWidth(), art: art?.to, missingTarget, reverse })) skipTransition();
             schedule();
         });
         const finished = Promise.all([ready, end]).then(() => undefined);
@@ -226,9 +267,9 @@
             clearTimeout(captureTimer);
             resolveSwap();
         } };
-        // PixelCopy reads the queued window buffer. The new DOM can commit immediately;
-        // only ordinary page fades need an opaque cover before the swap.
-        if (openingLibrary || openingTitle || art?.from || art?.returning || seasonReturn) motion.covered();
+        // Keep the detail page live until PixelCopy has captured it. Otherwise
+        // the grid can flash through before the first frame of the return.
+        if (captured || reverse || (!returning && (openingLibrary || openingTitle || art?.from))) motion.covered();
         ready.catch(skipTransition);
         return { ready, finished, updateCallbackDone, skipTransition };
     }
@@ -615,9 +656,7 @@
             actionLink.closest('.homePage .card[data-type="Episode"],.itemDetailSheet[data-detail-item-type="Episode"] .nameContainer') &&
             canAnimate() && !document.querySelector('.dialogContainer')) {
             const rect = actionLink.getBoundingClientRect();
-            const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
-            const width = Math.min(viewportWidth(), rect.right) - x;
-            const height = Math.min(window.visualViewport.height, rect.bottom) - y;
+            const { x, y, width, height } = visibleCard(rect);
             const name = actionLink.closest('.nameContainer')?.querySelector('.parentName') || actionLink;
             if (width > 0 && height > 0) startArtwork(undefined, {
                 titlePreview: { ...seriesLayout(), bounds: { x, y, width, height }, title: name.textContent.trim().slice(0, 120) }
@@ -639,9 +678,7 @@
             if ((action && action !== 'link') || !link?.hash || !canAnimate() || document.querySelector('.dialogContainer')) return;
             const rect = link.getBoundingClientRect();
             // A horizontally scrolling row can leave part of the tile off screen.
-            const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
-            const width = Math.min(viewportWidth(), rect.right) - x;
-            const height = Math.min(window.visualViewport.height, rect.bottom) - y;
+            const { x, y, width, height } = visibleCard(rect);
             if (width > 0 && height > 0) {
                 const radius = parseFloat(getComputedStyle(link).borderTopLeftRadius) || 0;
                 const title = link.getAttribute('aria-label') || library.querySelector('.homeLibraryText, .cardText')?.textContent;
@@ -664,14 +701,24 @@
         const kind = card?.dataset.type;
         // An episode card's series title links to a different item. Only
         // preview the card when the activated link actually opens that item.
-        if (!detailKinds.includes(kind) || link?.action !== 'link' ||
+        const seriesCard = (kind === 'Series' || kind === 'Season');
+        if ((!detailKinds.includes(kind) && !seriesCard) || link?.action !== 'link' ||
             (link.type && link.type !== kind) || (link.id && link.id !== card.dataset.id) ||
             !canAnimate() || document.querySelector('.dialogContainer')) return;
-        const id = ++serial;
         const rect = card.querySelector('.cardImageContainer,.listItemImage')?.getBoundingClientRect();
+        const visible = rect && visibleCard(rect);
         const series = kind === 'Episode' && card.closest('.itemDetailPage')?.querySelector('.nameContainer h1');
         const title = (series || card.querySelector('.cardText-first,.cardText:not(.secondary),.listItemBodyText:not(.secondary)'))
             ?.textContent?.trim();
+        if (seriesCard) {
+            if (visible?.clipped && visible.width > 0 && visible.height > 0) {
+                startArtwork(undefined, {
+                    card, titlePreview: { ...seriesLayout(), bounds: visible, card: true, title: title?.slice(0, 120) }
+                });
+            }
+            return;
+        }
+        const id = ++serial;
         const art = rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
         if (send('detailCapture', id, {
             kind, width: viewportWidth(), art, title: title?.slice(0, 120), theme: theme(),
@@ -861,6 +908,7 @@
             lifecycle.observe(document.head, { childList: true });
             schedule();
         } else {
+            cardOrigin = null;
             if (document.startViewTransition === startTransition) document.startViewTransition = original;
             state.disconnect();
             music?.release();
@@ -897,6 +945,7 @@
             request?.end(null);
             configure(false);
         }
+        if (early?.id === id && type === 'covered') early.captured = true;
         if (early?.id === id && (type === 'finished' || type === 'skip')) {
             clearArtwork();
         }

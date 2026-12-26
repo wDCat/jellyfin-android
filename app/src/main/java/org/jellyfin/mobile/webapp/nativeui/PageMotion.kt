@@ -35,9 +35,11 @@ internal class PageMotion(
         val card: RectF,
         val radius: Float,
         val surfaceColor: Int,
+        val clipped: Boolean = false,
     )
     private var origin: Origin? = null
     private var active: Run? = null
+    private val page = web.parent as DetailSheetLayout
 
     fun reset() {
         cancel()
@@ -105,8 +107,9 @@ internal class PageMotion(
             val y = area.getDouble("y").toFloat() * ratio
             val w = area.getDouble("width").toFloat() * ratio
             val h = area.getDouble("height").toFloat() * ratio
-            if (!(x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= web.width && y + h <= web.height)) return null
-            return RectF(x, y, x + w, y + h)
+            // CSS viewport dimensions can round past the last physical pixel.
+            if (!(x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= web.width + 1 && y + h <= web.height + 1)) return null
+            return RectF(x, y, x + w, y + h).takeIf { it.intersect(0f, 0f, web.width.toFloat(), web.height.toFloat()) }
         }
 
         fun begin(data: JSONObject) {
@@ -127,11 +130,16 @@ internal class PageMotion(
                 rect.offset(0f, web.translationY)
                 viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
                 if (!rect.intersect(viewport)) return finish()
-                val padding = resources.displayMetrics.density * 8f
-                rect.inset(-padding, -padding / 2f)
+                val clippedCard = title?.optBoolean("card") == true
+                if (clippedCard) {
+                    origin = null
+                } else {
+                    val padding = resources.displayMetrics.density * 8f
+                    rect.inset(-padding, -padding / 2f)
+                }
                 isClickable = true
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                snapshot(null, null)
+                snapshot(if (clippedCard) RectF(rect) else null, if (clippedCard) navTop(data, ratio) else null)
                 return expandSeries()
             }
             val area = data.optJSONObject("art")
@@ -151,20 +159,13 @@ internal class PageMotion(
                 library = origin?.takeIf { it.id == data.optInt("originId", -1) }
                 origin = null
                 viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
-                card = from != null
-                if (from != null) {
-                    rect.set(from)
-                    setPosterTarget(hint ?: from, hintRadius)
+                val source = from.takeUnless { library?.clipped == true }
+                card = source != null
+                if (source != null) {
+                    rect.set(source)
+                    setPosterTarget(hint ?: source, hintRadius)
                 }
-                snapshot(from, null)
-                animator = animateFrames(if (card) 350 else 300, { t ->
-                    travel = t
-                    if (card) movePoster()
-                }) {
-                    arrived = true
-                    handoff()
-                }
-                return
+                return snapshot(source, null)
             }
             if (from == null) return finish()
             rect.set(from)
@@ -183,8 +184,7 @@ internal class PageMotion(
             if (openingLibrary || data.optBoolean("remember")) {
                 origin = null
                 viewport.set(0f, 0f, web.width.toFloat(), web.height.toFloat())
-                val top = data.optDouble("navTop", Double.NaN).toFloat() * ratio
-                snapshot(from, top.takeIf { it in (web.height * 0.65f)..web.height.toFloat() } ?: web.height.toFloat())
+                snapshot(from, navTop(data, ratio))
             } else capture(from)
             if (openingLibrary) return expandLibrary(from)
             if (openingSeries) return expandSeries()
@@ -196,6 +196,11 @@ internal class PageMotion(
                 move(from, initialTarget, t)
                 mask = 0.24f * t
             }) {}
+        }
+
+        private fun navTop(data: JSONObject, ratio: Float): Float {
+            val top = data.optDouble("navTop", Double.NaN).toFloat() * ratio
+            return top.takeIf { it in (web.height * 0.65f)..web.height.toFloat() } ?: web.height.toFloat()
         }
 
         // Crop the moving poster out of the same buffer. A second PixelCopy
@@ -215,15 +220,18 @@ internal class PageMotion(
             PixelCopy.request(window, bounds, bitmap, { status ->
                 if (active !== this || arrived) return@request
                 if (status != PixelCopy.SUCCESS) {
-                    if (openingSeries) finish()
+                    if (openingSeries || returning) finish()
                     return@request
                 }
                 if (navTop != null && from != null) {
-                    entrance = Origin(token, bitmap, navTop, from, sourceRadius, color)
-                    if (!openingLibrary) origin = entrance
-                } else {
-                    departure = bitmap
+                    val saved = Origin(token, bitmap, navTop, from, sourceRadius, color, clipped = openingTitle)
+                    if (!openingLibrary) origin = saved
+                    if (!openingTitle) entrance = saved
                 }
+                if (openingTitle || returning) departure = bitmap
+                // The saved frame covers the entire viewport, including the
+                // bar. Live series posters and unmatched returns need WebView.
+                if (!committed && (openingLibrary || openingTitle || library != null)) page.pageCovered = true
                 if (card && from != null) {
                     originalPoster = from
                     val scaled = RectF(from.left * scale, from.top * scale, from.right * scale, from.bottom * scale)
@@ -231,6 +239,7 @@ internal class PageMotion(
                     poster = bitmap
                 }
                 invalidate()
+                if (returning) reply("covered", token, 0)
             }, web.handler)
         }
 
@@ -277,6 +286,26 @@ internal class PageMotion(
         fun reveal(data: JSONObject) {
             if (committed) return
             committed = true
+            if (openingTitle && data.optBoolean("reverse")) {
+                stopAnimator()
+                if (origin?.id == token) origin = null
+                arrived = false
+                val current = expansion
+                animator = animateFrames(280, { expansion = current * (1f - it) }) {
+                    arrived = true
+                    handoff()
+                }
+                return awaitPageDraw()
+            }
+            if (returning && data.optBoolean("missingTarget")) {
+                // The list has changed. Do not animate to a stale card or
+                // briefly restore a screenshot of the old scroll position.
+                library = null
+                page.pageCovered = false
+                card = false
+                poster = null
+                originalPoster = null
+            }
             if (card && !openingLibrary) {
                 val ratio = viewportWidth / data.getDouble("width").toFloat()
                 val area = data.optJSONObject("art")
@@ -291,10 +320,22 @@ internal class PageMotion(
                     }
                 }
             }
+            if (returning && library != null) collapse()
             awaitPageDraw()
         }
 
+        private fun collapse() {
+            animator = animateFrames(350, { t ->
+                travel = t
+                if (card) movePoster()
+            }) {
+                arrived = true
+                handoff()
+            }
+        }
+
         private fun awaitPageDraw() {
+            if (page.pageCovered) return
             web.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) {
                     if (active !== this@Run) return
@@ -302,6 +343,7 @@ internal class PageMotion(
                         if (active !== this@Run) return@postOnAnimation
                         drawn = true
                         when {
+                            returning && library == null -> collapse()
                             openingTitle || returning || card -> handoff()
                             else -> animator = animateFrames(180, { mask = 1f - it }, ::finish)
                         }
@@ -360,6 +402,11 @@ internal class PageMotion(
 
         // Motion and first draw run concurrently. Only the last crossfade waits for both.
         private fun handoff() {
+            if (page.pageCovered) {
+                page.pageCovered = false
+                if (committed) awaitPageDraw()
+                return
+            }
             if (!arrived || !drawn) return
             if (openingSeries) {
                 // Both posters are aligned before the first translucent frame.
@@ -444,9 +491,22 @@ internal class PageMotion(
                     mapped.left + (rect.left - mapped.left) * t, mapped.top + (rect.top - mapped.top) * t,
                     mapped.right + (rect.right - mapped.right) * t, mapped.bottom + (rect.bottom - mapped.bottom) * t,
                 )
+            } else if (saved != null) {
+                // A clipped card or a scrolled detail has no whole poster to
+                // move. Contract the page itself toward the visible card.
+                mapped.set(viewport)
+                val target = saved.card
+                val scale = 0.35f * shrink
+                mapped.inset(width * scale / 2, height * scale / 2)
+                mapped.offset((target.centerX() - width / 2f) * scale, (target.centerY() - height / 2f) * scale)
+                surface.set(
+                    target.left * shrink, target.top * shrink,
+                    width + (target.right - width) * shrink, height + (target.bottom - height) * shrink,
+                )
             } else {
                 mapped.set(viewport)
-                mapped.inset(width * 0.06f * shrink, height * 0.06f * shrink)
+                mapped.inset(width * 0.1f * shrink, height * 0.1f * shrink)
+                mapped.offset(0f, height * 0.18f * shrink)
                 surface.set(mapped)
             }
             val corner = resources.displayMetrics.density * 28f * shrink
@@ -472,6 +532,7 @@ internal class PageMotion(
                 canvas.drawRoundRect(destination, targetRadius, targetRadius, paint)
             }
             val saved = entrance ?: return
+            if (openingLibrary && page.pageCovered) drawSavedBar(canvas, saved, 0f)
             if (!openingLibrary && (!committed || expansion >= 1f)) return
             val remaining = 1f - expansion
             val bottom = if (openingLibrary) saved.navTop else height.toFloat()
@@ -540,6 +601,10 @@ internal class PageMotion(
 
         // The first frame needs neither a poster nor a completed PixelCopy.
         private fun drawTitle(canvas: Canvas, preview: SeriesPreview) {
+            if (expansion <= 0f) {
+                departure?.let { canvas.drawBitmap(it, null, viewport, paint) }
+                return
+            }
             if (expansion >= 1f) return preview.draw(canvas)
             val remaining = 1f - expansion
             surface.set(
@@ -606,6 +671,7 @@ internal class PageMotion(
         fun finish() {
             if (active !== this) return
             active = null
+            page.pageCovered = false
             web.removeCallbacks(timeout)
             stopAnimator()
             library = null
