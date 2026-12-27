@@ -89,6 +89,8 @@
     <string name="external_player_unknown_error">Unknown error in external player. Playback tracking disabled.</string>
 
     <string name="activity_name_settings">Jellyfin Settings</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">Client settings</string>
     <string name="pref_category_interface">Interface</string>
     <string name="pref_native_material_ui">Native Material 3 controls and transitions</string>
     <string name="pref_native_material_ui_summary">Use Android navigation, menus and animations on compatible Material 3 mobile pages. Experimental.</string>

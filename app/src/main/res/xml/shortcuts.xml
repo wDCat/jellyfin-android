@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutId="client_settings"
+        android:shortcutLongLabel="@string/shortcut_settings_long"
+        android:shortcutShortLabel="@string/shortcut_settings_short">
+        <intent
+            android:action="org.jellyfin.mobile.intent.action.OPEN_SETTINGS"
+            android:targetClass="org.jellyfin.mobile.MainActivity"
+            android:targetPackage="org.jellyfin.mobile.custom" />
+    </shortcut>
+</shortcuts>

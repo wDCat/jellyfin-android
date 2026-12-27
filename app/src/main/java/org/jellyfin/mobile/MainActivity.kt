@@ -29,6 +29,8 @@ import org.jellyfin.mobile.events.ActivityEventHandler
 import org.jellyfin.mobile.player.cast.Chromecast
 import org.jellyfin.mobile.player.cast.IChromecast
 import org.jellyfin.mobile.player.ui.PlayerFragment
+import org.jellyfin.mobile.settings.SettingsFragment
+import org.jellyfin.mobile.settings.Socks5ProxySettingsFragment
 import org.jellyfin.mobile.setup.ConnectFragment
 import org.jellyfin.mobile.utils.AndroidVersion
 import org.jellyfin.mobile.utils.BackPressInterceptor
@@ -36,6 +38,7 @@ import org.jellyfin.mobile.utils.BluetoothPermissionHelper
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.PermissionRequestHelper
 import org.jellyfin.mobile.utils.SmartOrientationListener
+import org.jellyfin.mobile.utils.extensions.addFragment
 import org.jellyfin.mobile.utils.extensions.replaceFragment
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.webapp.RemotePlayerService
@@ -54,6 +57,8 @@ class MainActivity : AppCompatActivity() {
     private val permissionRequestHelper: PermissionRequestHelper by inject()
 
     private var exitProcessOnDestroy = false
+    private var startedDirectlyInSettings = false
+    private var pendingOpenSettings = false
 
     var serviceBinder: RemotePlayerService.ServiceBinder? = null
         private set
@@ -87,6 +92,12 @@ class MainActivity : AppCompatActivity() {
         // This is the same default action as in Activity.onBackPressed
         if (!supportFragmentManager.isStateSaved && supportFragmentManager.popBackStackImmediate()) {
             // Removed fragment from back stack
+            return@callback
+        }
+
+        if (startedDirectlyInSettings && !supportFragmentManager.isStateSaved) {
+            startedDirectlyInSettings = false
+            handleServerState(mainViewModel.serverState.value)
             return@callback
         }
 
@@ -156,6 +167,13 @@ class MainActivity : AppCompatActivity() {
         // Subscribe to activity events
         with(activityEventHandler) { subscribe() }
 
+        startedDirectlyInSettings = savedInstanceState?.getBoolean(STATE_STARTED_DIRECTLY_IN_SETTINGS) == true
+        if (savedInstanceState == null && intent?.action == Constants.ACTION_OPEN_SETTINGS) {
+            startedDirectlyInSettings = true
+            intent.action = null
+            supportFragmentManager.replaceFragment<SettingsFragment>()
+        }
+
         // Load UI
         lifecycleScope.launch {
             mainViewModel.serverState.collectLatest { state ->
@@ -177,16 +195,53 @@ class MainActivity : AppCompatActivity() {
         orientationListener.enable()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Constants.ACTION_OPEN_SETTINGS) {
+            intent.action = null
+            if (!supportFragmentManager.isStateSaved) {
+                openSettingsFromShortcut()
+            } else {
+                pendingOpenSettings = true
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_STARTED_DIRECTLY_IN_SETTINGS, startedDirectlyInSettings)
+    }
+
     override fun onPostResume() {
         super.onPostResume()
+        if (pendingOpenSettings && !supportFragmentManager.isStateSaved) {
+            pendingOpenSettings = false
+            openSettingsFromShortcut()
+        }
         if (BuildConfig.DEBUG) {
             (application as JellyfinApplication).showStartupCacheToast()
         }
     }
 
+    private fun openSettingsFromShortcut() {
+        val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) {
+            return
+        }
+        if (currentFragment == null) {
+            startedDirectlyInSettings = true
+            supportFragmentManager.replaceFragment<SettingsFragment>()
+        } else {
+            supportFragmentManager.addFragment<SettingsFragment>()
+        }
+    }
+
     private fun handleServerState(state: ServerState) {
+        if (startedDirectlyInSettings) return
         with(supportFragmentManager) {
             val currentFragment = findFragmentById(R.id.fragment_container)
+            if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) return
             when (state) {
                 ServerState.Pending -> {
                     // TODO add loading indicator
@@ -252,5 +307,9 @@ class MainActivity : AppCompatActivity() {
     private fun hasBookshelfTask(): Boolean {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         return manager.appTasks.any { it.taskInfo.baseActivity?.className == BookshelfActivity::class.java.name }
+    }
+
+    private companion object {
+        const val STATE_STARTED_DIRECTLY_IN_SETTINGS = "started_directly_in_settings"
     }
 }

@@ -113,6 +113,7 @@ object Constants {
     const val ACTION_NEXT = "org.jellyfin.mobile.intent.action.NEXT"
     const val ACTION_STOP = "org.jellyfin.mobile.intent.action.STOP"
     const val ACTION_REPORT = "org.jellyfin.mobile.intent.action.REPORT"
+    const val ACTION_OPEN_SETTINGS = "org.jellyfin.mobile.intent.action.OPEN_SETTINGS"
 
     // Music player intent extras
     const val EXTRA_PLAYER_ACTION = "action"
