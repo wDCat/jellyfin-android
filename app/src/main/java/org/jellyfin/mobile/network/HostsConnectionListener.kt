@@ -7,12 +7,15 @@ import java.io.IOException
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 
-/** Stops active HTTP/2 connections from carrying requests to an old mapping after a settings change. */
-class HostsConnectionListener(hosts: CustomHosts) : EventListener() {
+/** Stops active HTTP/2 connections from carrying requests to an old mapping or proxy after a settings change. */
+class HostsConnectionListener(
+    hosts: CustomHosts,
+    socks5Proxy: Socks5Proxy,
+) : EventListener() {
     private val connections = ConcurrentHashMap<Call, Socket>()
 
     init {
-        hosts.addListener {
+        val closeAll = {
             connections.values.toSet().forEach { socket ->
                 try {
                     socket.close()
@@ -21,6 +24,8 @@ class HostsConnectionListener(hosts: CustomHosts) : EventListener() {
                 }
             }
         }
+        hosts.addListener(closeAll)
+        socks5Proxy.addListener(closeAll)
     }
 
     override fun connectionAcquired(call: Call, connection: Connection) {

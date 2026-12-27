@@ -18,10 +18,11 @@ import timber.log.Timber
 import java.net.InetAddress
 import java.util.concurrent.Executors
 
-/** Acquires an engine for each open so seeks and new streams use the current hosts configuration. */
+/** Acquires an engine for each open so seeks and new streams use the current hosts or SOCKS5 configuration. */
 class HostsMediaDataSourceFactory(
     private val context: Context,
     private val hosts: CustomHosts,
+    private val socks5Proxy: Socks5Proxy,
     client: OkHttpClient,
 ) : DataSource.Factory {
     private val executor = Executors.newCachedThreadPool()
@@ -36,13 +37,16 @@ class HostsMediaDataSourceFactory(
     )
 
     init {
-        hosts.addListener {
+        val resetEngine = {
             synchronized(this) {
                 val old = current
                 current = null
                 if (old?.users == 0) old.cronet?.shutdown()
             }
+            Unit
         }
+        hosts.addListener(resetEngine)
+        socks5Proxy.addListener(resetEngine)
     }
 
     @Synchronized
@@ -60,6 +64,9 @@ class HostsMediaDataSourceFactory(
 
     @Suppress("TooGenericExceptionCaught")
     private fun buildEngine(): Engine {
+        if (socks5Proxy.config != null) {
+            return Engine(null, fallback)
+        }
         val entries = hosts.entries
         try {
             val provider = CronetProvider.getAllProviders(context).firstOrNull {

@@ -9,22 +9,28 @@ import timber.log.Timber
 import java.util.concurrent.Executor
 
 /** Waits for Chromium to apply the process-wide proxy override before loading a page. */
-class HostsWebViewProxy(private val hosts: CustomHosts) {
+class HostsWebViewProxy(
+    private val hosts: CustomHosts,
+    private val socks5Proxy: Socks5Proxy,
+    private val localProxy: AppLocalProxy,
+) {
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executor { handler.post(it) }
-    private var proxy: HostsLocalProxy? = null
     private var applied = false
     private var applying = false
     private var initialized = false
     private val waiting = mutableListOf<(Boolean) -> Unit>()
 
     init {
-        hosts.addListener {
+        val onNetworkChanged = {
             handler.post {
-                proxy?.closeConnections()
+                localProxy.closeConnections()
                 if (initialized) apply()
             }
+            Unit
         }
+        hosts.addListener(onNetworkChanged)
+        socks5Proxy.addListener(onNetworkChanged)
     }
 
     fun ensureApplied(onReady: (Boolean) -> Unit) {
@@ -38,7 +44,7 @@ class HostsWebViewProxy(private val hosts: CustomHosts) {
     @Suppress("TooGenericExceptionCaught")
     private fun apply() {
         if (applying) return
-        val enabled = hosts.entries.isNotEmpty()
+        val enabled = hosts.entries.isNotEmpty() || socks5Proxy.config != null
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             complete(!enabled)
             return
@@ -56,9 +62,8 @@ class HostsWebViewProxy(private val hosts: CustomHosts) {
                 apply() // A preference may have changed while Chromium applied the previous override.
             }
             if (enabled) {
-                val local = proxy ?: HostsLocalProxy(hosts).also { proxy = it }
                 val config = ProxyConfig.Builder()
-                    .addProxyRule("http://127.0.0.1:${local.port}")
+                    .addProxyRule("http://127.0.0.1:${localProxy.ensurePort()}")
                     .removeImplicitRules()
                     .build()
                 controller.setProxyOverride(config, executor, finished)
@@ -66,7 +71,7 @@ class HostsWebViewProxy(private val hosts: CustomHosts) {
                 controller.clearProxyOverride(executor, finished)
             }
         } catch (exception: Exception) {
-            Timber.e(exception, "Unable to configure WebView hosts proxy")
+            Timber.e(exception, "Unable to configure WebView proxy")
             applying = false
             complete(false)
         }

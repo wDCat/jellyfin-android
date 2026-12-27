@@ -1,6 +1,7 @@
 package org.jellyfin.mobile.settings
 
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -16,6 +17,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.os.bundleOf
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -34,6 +36,7 @@ import org.jellyfin.mobile.app.StorageManager
 import org.jellyfin.mobile.databinding.FragmentSettingsBinding
 import org.jellyfin.mobile.downloads.DownloadMethod
 import org.jellyfin.mobile.network.HostsParser
+import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.player.videoproxy.GpuBenchmark
 import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkPreset
 import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkTier
@@ -41,6 +44,7 @@ import org.jellyfin.mobile.player.videoproxy.NpuRuntime
 import org.jellyfin.mobile.player.videoproxy.OverlayTrial
 import org.jellyfin.mobile.settings.SettingsList.Option
 import org.jellyfin.mobile.utils.Constants
+import org.jellyfin.mobile.utils.extensions.addFragment
 import org.jellyfin.mobile.utils.isPackageInstalled
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.koin.android.ext.android.inject
@@ -48,10 +52,23 @@ import com.google.android.material.R as MaterialR
 
 class SettingsFragment : Fragment() {
     private val appPreferences: AppPreferences by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
     private val storageManager: StorageManager by inject()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
     private var settingsList: SettingsList? = null
     private var storageLocationName: CharSequence? = null
+    private val socks5PreferenceKeys = setOf(
+        Constants.PREF_SOCKS5_PROXY_ENABLED,
+        Constants.PREF_SOCKS5_PROXY_HOST,
+        Constants.PREF_SOCKS5_PROXY_PORT,
+        Constants.PREF_SOCKS5_PROXY_USERNAME,
+        Constants.PREF_SOCKS5_PROXY_PASSWORD,
+    )
+    private val socks5PreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in socks5PreferenceKeys) {
+            settingsList?.refresh()
+        }
+    }
 
     private val storageLocationPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -85,6 +102,7 @@ class SettingsFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         checkNotNull(settingsList).buildSettings()
+        appPreferences.registerListener(socks5PreferenceListener)
         refreshStorageLocation()
     }
 
@@ -94,6 +112,7 @@ class SettingsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        appPreferences.unregisterListener(socks5PreferenceListener)
         settingsList?.dismissDialogs()
         settingsList = null
         super.onDestroyView()
@@ -117,6 +136,22 @@ class SettingsFragment : Fragment() {
             R.string.pref_custom_hosts_entries,
             summary = { getText(R.string.pref_custom_hosts_entries_summary) },
             onClick = { showHostsInputDialog() },
+        )
+        toggle(
+            Constants.PREF_SOCKS5_PROXY_ENABLED,
+            R.string.pref_socks5_proxy_enabled,
+            summaryRes = if (proxyOverrideSupported) R.string.pref_socks5_proxy_summary else R.string.socks5_proxy_webview_unsupported,
+            enabled = { proxyOverrideSupported },
+            onChange = { checked ->
+                if (checked && !appPreferences.hasSocks5ProxyConfig) {
+                    openSocks5ProxySettings(autoEnable = true)
+                }
+            },
+        )
+        action(
+            R.string.pref_socks5_proxy_config,
+            summary = { socks5Proxy.savedConfig?.toDisplaySummary() ?: getText(R.string.pref_socks5_proxy_not_configured) },
+            onClick = { openSocks5ProxySettings(autoEnable = false) },
         )
 
         section(R.string.pref_category_interface)
@@ -513,6 +548,15 @@ class SettingsFragment : Fragment() {
             selected = { appPreferences.externalPlayerApp },
             visible = { appPreferences.videoPlayerType == VideoPlayerType.EXTERNAL_PLAYER },
             onSelect = { appPreferences.externalPlayerApp = it },
+        )
+    }
+
+    private fun openSocks5ProxySettings(autoEnable: Boolean) {
+        parentFragmentManager.addFragment<Socks5ProxySettingsFragment>(
+            bundleOf(
+                WEB_SETTINGS_COLORS_ARG to arguments?.getString(WEB_SETTINGS_COLORS_ARG),
+                Socks5ProxySettingsFragment.AUTO_ENABLE_ARG to autoEnable,
+            ),
         )
     }
 

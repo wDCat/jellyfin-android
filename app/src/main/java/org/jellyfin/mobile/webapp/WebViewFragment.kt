@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.exoplayer.source.MediaSource
@@ -38,6 +39,8 @@ import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.databinding.FragmentWebviewBinding
 import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.HostsWebViewProxy
+import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.Socks5ProxyConfig
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.source.MediaSourceResolver
 import org.jellyfin.mobile.player.videoproxy.VideoOverlayManager
@@ -67,9 +70,10 @@ import java.net.InetAddress
 class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClient.FileChooserListener {
     val appPreferences: AppPreferences by inject()
     private val customHosts: CustomHosts by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
     private val hostsWebViewProxy: HostsWebViewProxy by inject()
     private val mediaSourceFactory: MediaSource.Factory by inject()
-    private var loadedHosts: Map<String, InetAddress>? = null
+    private var loadedNetworkState: Pair<Map<String, InetAddress>, Socks5ProxyConfig?>? = null
     private val mainViewModel: MainViewModel by activityViewModel()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
     private lateinit var assetsPathHandler: AssetsPathHandler
@@ -86,11 +90,17 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private var nativeUi: NativeMaterialUi? = null
     private var compositorRecovery: WebViewCompositorRecovery? = null
     private var pendingRenderProcessRecoveryUrl: String? = null
+    private var pendingConnectionError = false
     private var initialUrl: String? = null
 
     // Settings overlays this fragment, so closing it does not necessarily call onResume.
     private val nativeUiPreference = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Constants.PREF_NATIVE_MATERIAL_UI) nativeUi?.setEnabled(appPreferences.nativeMaterialUi)
+    }
+    private val backStackListener = FragmentManager.OnBackStackChangedListener {
+        if (parentFragmentManager.findFragmentById(R.id.fragment_container) === this) {
+            webViewBinding?.webView?.let(::reloadIfNetworkChanged)
+        }
     }
     private var previousWindowFormat: Int? = null
 
@@ -201,6 +211,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
         // Setup WebView
         webView.initialize()
+        parentFragmentManager.addOnBackStackChangedListener(backStackListener)
         compositorRecovery = WebViewCompositorRecovery(
             webView = webView,
             videoProxyEnabled = appPreferences.videoProxyEnabled,
@@ -242,9 +253,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         }
         videoOverlayManager?.resumePlaybackInfo()
         val webView = webViewBinding?.webView ?: return
-        if (loadedHosts != null && loadedHosts != customHosts.entries) {
-            loadWithHosts(webView)
-        }
+        reloadIfNetworkChanged(webView)
     }
 
     override fun onPause() {
@@ -253,6 +262,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     }
 
     override fun onDestroyView() {
+        parentFragmentManager.removeOnBackStackChangedListener(backStackListener)
         appPreferences.unregisterListener(nativeUiPreference)
         compositorRecovery?.cancel()
         compositorRecovery = null
@@ -319,18 +329,36 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         loadWithHosts(this)
     }
 
+    private fun currentNetworkState(): Pair<Map<String, InetAddress>, Socks5ProxyConfig?> =
+        customHosts.entries to socks5Proxy.config
+
+    private fun reloadIfNetworkChanged(webView: WebView) {
+        if (loadedNetworkState != null && loadedNetworkState != currentNetworkState()) {
+            loadWithHosts(webView)
+        } else if (pendingConnectionError) {
+            pendingConnectionError = false
+            onSelectServer(error = true)
+        }
+    }
+
     private fun loadWithHosts(webView: WebView) {
+        pendingConnectionError = false
         webView.removeCallbacks(timeoutRunnable)
         webView.removeCallbacks(showLoadingContainerRunnable)
         webView.stopLoading()
         hostsWebViewProxy.ensureApplied { success ->
             if (webViewBinding?.webView !== webView) return@ensureApplied
             if (!success) {
-                Toast.makeText(requireContext(), R.string.custom_hosts_proxy_failed, Toast.LENGTH_LONG).show()
+                val errorRes = if (socks5Proxy.config != null) {
+                    R.string.socks5_proxy_failed
+                } else {
+                    R.string.custom_hosts_proxy_failed
+                }
+                Toast.makeText(requireContext(), errorRes, Toast.LENGTH_LONG).show()
                 handleError()
                 return@ensureApplied
             }
-            loadedHosts = customHosts.entries
+            loadedNetworkState = currentNetworkState()
             val targetUrl = initialUrl?.also { initialUrl = null } ?: "${server.hostname.trimEnd('/')}/"
             webView.loadUrl(targetUrl)
             webView.postDelayed(timeoutRunnable, Constants.INITIAL_CONNECTION_TIMEOUT)
@@ -387,6 +415,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private fun onSelectServer(error: Boolean = false) = runOnUiThread {
         val activity = activity
         if (activity != null && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (parentFragmentManager.findFragmentById(R.id.fragment_container) !== this) {
+                if (error) pendingConnectionError = true
+                return@runOnUiThread
+            }
             val extras = when {
                 error -> Bundle().apply {
                     putBoolean(Constants.FRAGMENT_CONNECT_EXTRA_ERROR, true)

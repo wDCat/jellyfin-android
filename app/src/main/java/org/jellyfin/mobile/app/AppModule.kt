@@ -30,10 +30,13 @@ import org.jellyfin.mobile.downloads.DownloadQueue
 import org.jellyfin.mobile.downloads.DownloadsViewModel
 import org.jellyfin.mobile.downloads.FileDownloader
 import org.jellyfin.mobile.events.ActivityEventHandler
+import org.jellyfin.mobile.network.AppLocalProxy
+import org.jellyfin.mobile.network.AppProxySelector
 import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.HostsConnectionListener
 import org.jellyfin.mobile.network.HostsMediaDataSourceFactory
 import org.jellyfin.mobile.network.HostsWebViewProxy
+import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.interaction.PlayerEvent
 import org.jellyfin.mobile.player.mediasegments.MediaSegmentRepository
@@ -66,12 +69,23 @@ private const val TS_SEARCH_PACKETS = 1800
 val applicationModule = module {
     single { AppPreferences(androidApplication()) }
     single { CustomHosts(get()) }
-    single { HostsWebViewProxy(get()) }
+    single { Socks5Proxy(get()) }
+    single { AppLocalProxy(get(), get()) }
+    single { HostsWebViewProxy(get(), get(), get()) }
     single {
         val hosts: CustomHosts = get()
-        OkHttpClient.Builder().dns(hosts).eventListener(HostsConnectionListener(hosts)).build().also { client ->
-            hosts.addListener { client.connectionPool.evictAll() }
-        }
+        val socks5Proxy: Socks5Proxy = get()
+        val localProxy: AppLocalProxy = get()
+        OkHttpClient.Builder()
+            .dns(hosts)
+            .proxySelector(AppProxySelector(socks5Proxy, localProxy, fallback = null))
+            .eventListener(HostsConnectionListener(hosts, socks5Proxy))
+            .build()
+            .also { client ->
+                val evictAll = { client.connectionPool.evictAll() }
+                hosts.addListener(evictAll)
+                socks5Proxy.addListener(evictAll)
+            }
     }
     single {
         val client: OkHttpClient = get()
@@ -132,7 +146,7 @@ val applicationModule = module {
         val context: Context = get()
         val apiClient: ApiClient = get()
 
-        val baseDataSourceFactory = HostsMediaDataSourceFactory(context, get(), get())
+        val baseDataSourceFactory = HostsMediaDataSourceFactory(context, get(), get(), get())
 
         val dataSourceFactory = DefaultDataSource.Factory(context, baseDataSourceFactory)
 

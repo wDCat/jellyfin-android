@@ -37,7 +37,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.dao.ServerDao
 import org.jellyfin.mobile.databinding.ViewBookshelfConnectionErrorBinding
+import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.HostsWebViewProxy
+import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.Socks5ProxyConfig
 import org.jellyfin.mobile.utils.AndroidVersion
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.applyDefault
@@ -48,12 +51,16 @@ import org.jellyfin.sdk.api.client.ApiClient
 import org.json.JSONObject
 import org.koin.android.ext.android.inject
 import timber.log.Timber
+import java.net.InetAddress
 
 class BookshelfActivity : AppCompatActivity() {
     private val preferences: AppPreferences by inject()
     private val serverDao: ServerDao by inject()
+    private val customHosts: CustomHosts by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
     private val hostsProxy: HostsWebViewProxy by inject()
     private val apiClient: ApiClient by inject()
+    private var loadedNetworkState: Pair<Map<String, InetAddress>, Socks5ProxyConfig?>? = null
 
     private lateinit var container: FrameLayout
     private var webView: WebView? = null
@@ -95,6 +102,32 @@ class BookshelfActivity : AppCompatActivity() {
         openSelectedServer()
     }
 
+    override fun onResume() {
+        super.onResume()
+        val view = webView ?: return
+        if (loadedNetworkState != null && loadedNetworkState != currentNetworkState()) {
+            hostsProxy.ensureApplied { success ->
+                if (webView !== view) return@ensureApplied
+                if (!success) {
+                    toast(networkProxyErrorRes())
+                    finish()
+                    return@ensureApplied
+                }
+                loadedNetworkState = currentNetworkState()
+                view.reload()
+            }
+        }
+    }
+
+    private fun currentNetworkState(): Pair<Map<String, InetAddress>, Socks5ProxyConfig?> =
+        customHosts.entries to socks5Proxy.config
+
+    private fun networkProxyErrorRes(): Int = if (socks5Proxy.config != null) {
+        R.string.socks5_proxy_failed
+    } else {
+        R.string.custom_hosts_proxy_failed
+    }
+
     private fun openSelectedServer() {
         val selected = preferences.currentServerId
         if (selected != null && selected == serverId) return
@@ -122,10 +155,11 @@ class BookshelfActivity : AppCompatActivity() {
             hostsProxy.ensureApplied { success ->
                 if (webView !== view) return@ensureApplied
                 if (!success) {
-                    toast(R.string.custom_hosts_proxy_failed)
+                    toast(networkProxyErrorRes())
                     finish()
                     return@ensureApplied
                 }
+                loadedNetworkState = currentNetworkState()
                 val history = savedNavigation?.takeIf { it.getLong(SERVER_ID) == selected }
                 savedNavigation = null
                 if (history == null || view.restoreState(history) == null) {
@@ -275,6 +309,7 @@ class BookshelfActivity : AppCompatActivity() {
 
     private fun releaseWebView() {
         removeConnectionError()
+        loadedNetworkState = null
         webView?.let {
             container.removeView(it)
             it.destroy()

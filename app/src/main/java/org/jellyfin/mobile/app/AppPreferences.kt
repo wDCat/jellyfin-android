@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import androidx.core.content.edit
 import org.jellyfin.mobile.downloads.DownloadMethod
+import org.jellyfin.mobile.network.Socks5ProxyConfig
 import org.jellyfin.mobile.player.mediasegments.MediaSegmentAction
 import org.jellyfin.mobile.player.mediasegments.toMediaSegmentActionsString
 import org.jellyfin.mobile.settings.ExternalPlayerPackage
@@ -65,6 +66,45 @@ class AppPreferences(context: Context) {
     var customHostsEntries: String
         get() = sharedPreferences.getString(Constants.PREF_CUSTOM_HOSTS_ENTRIES, "").orEmpty()
         set(value) = sharedPreferences.edit { putString(Constants.PREF_CUSTOM_HOSTS_ENTRIES, value) }
+
+    val socks5ProxyEnabled: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, false)
+
+    val socks5ProxyHost: String
+        get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_HOST, "").orEmpty()
+
+    val socks5ProxyPort: Int
+        get() = sharedPreferences.getInt(Constants.PREF_SOCKS5_PROXY_PORT, 0)
+
+    val socks5ProxyUsername: String
+        get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_USERNAME, "").orEmpty()
+
+    val socks5ProxyPassword: String
+        get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_PASSWORD, "").orEmpty()
+
+    val hasSocks5ProxyConfig: Boolean
+        get() = socks5ProxyHost.isNotBlank() && socks5ProxyPort in 1..MAX_PORT
+
+    fun setSocks5ProxyEnabled(enabled: Boolean) {
+        sharedPreferences.edit { putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled) }
+    }
+
+    fun saveSocks5Proxy(enabled: Boolean, config: Socks5ProxyConfig?) {
+        sharedPreferences.edit {
+            putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled && config != null)
+            if (config == null) {
+                remove(Constants.PREF_SOCKS5_PROXY_HOST)
+                remove(Constants.PREF_SOCKS5_PROXY_PORT)
+                remove(Constants.PREF_SOCKS5_PROXY_USERNAME)
+                remove(Constants.PREF_SOCKS5_PROXY_PASSWORD)
+            } else {
+                putString(Constants.PREF_SOCKS5_PROXY_HOST, config.host)
+                putInt(Constants.PREF_SOCKS5_PROXY_PORT, config.port)
+                putString(Constants.PREF_SOCKS5_PROXY_USERNAME, config.username.orEmpty())
+                putString(Constants.PREF_SOCKS5_PROXY_PASSWORD, config.password.orEmpty())
+            }
+        }
+    }
 
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
@@ -234,5 +274,6 @@ class AppPreferences(context: Context) {
         const val MAX_VIDEO_PROXY_VOLUME = 200
         const val DEFAULT_SUBTITLE_OFFSET = 24
         const val DEFAULT_SUBTITLE_TEXT_SIZE = 18
+        private const val MAX_PORT = 65_535
     }
 }

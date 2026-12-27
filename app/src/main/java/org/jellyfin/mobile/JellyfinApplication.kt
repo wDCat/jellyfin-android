@@ -2,21 +2,30 @@ package org.jellyfin.mobile
 
 import android.app.Application
 import android.webkit.WebView
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.app.apiModule
 import org.jellyfin.mobile.app.applicationModule
 import org.jellyfin.mobile.data.databaseModule
+import org.jellyfin.mobile.network.AppProxySelector
 import org.jellyfin.mobile.utils.JellyTree
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.utils.toast
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.fragment.koin.fragmentFactory
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import timber.log.Timber
+import java.net.ProxySelector
 
 @Suppress("unused")
-class JellyfinApplication : Application() {
+class JellyfinApplication : Application(), SingletonImageLoader.Factory {
     private var startupCacheToastPending = false
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        GlobalContext.get().get()
 
     override fun onCreate() {
         super.onCreate()
@@ -34,6 +43,8 @@ class JellyfinApplication : Application() {
                 databaseModule,
             )
         }.koin
+
+        ProxySelector.setDefault(AppProxySelector(koin.get(), koin.get(), ProxySelector.getDefault()))
 
         val clearCacheOnStartup = BuildConfig.DEBUG && koin.get<AppPreferences>().clearCacheOnStartup
         if (clearCacheOnStartup) {

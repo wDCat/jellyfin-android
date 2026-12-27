@@ -1,0 +1,62 @@
+package org.jellyfin.mobile.network
+
+import android.content.SharedPreferences
+import org.jellyfin.mobile.app.AppPreferences
+import org.jellyfin.mobile.utils.Constants
+import timber.log.Timber
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Shared SOCKS5 proxy configuration observed by OkHttp, WebView, ExoPlayer, and fallback HTTP clients. */
+class Socks5Proxy(private val preferences: AppPreferences) {
+    @Volatile
+    var config: Socks5ProxyConfig? = readActiveConfig()
+        private set
+
+    val savedConfig: Socks5ProxyConfig?
+        get() = readSavedConfig()
+
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val trackedKeys = setOf(
+        Constants.PREF_SOCKS5_PROXY_ENABLED,
+        Constants.PREF_SOCKS5_PROXY_HOST,
+        Constants.PREF_SOCKS5_PROXY_PORT,
+        Constants.PREF_SOCKS5_PROXY_USERNAME,
+        Constants.PREF_SOCKS5_PROXY_PASSWORD,
+    )
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in trackedKeys) {
+            val updated = readActiveConfig()
+            if (updated != config) {
+                Socks5Connector.clearCapabilities()
+                config = updated
+                listeners.forEach { it() }
+            }
+        }
+    }
+
+    init {
+        preferences.registerListener(preferenceListener)
+    }
+
+    fun addListener(listener: () -> Unit) {
+        listeners.add(listener)
+    }
+
+    private fun readActiveConfig(): Socks5ProxyConfig? =
+        if (preferences.socks5ProxyEnabled) readSavedConfig() else null
+
+    private fun readSavedConfig(): Socks5ProxyConfig? {
+        if (!preferences.hasSocks5ProxyConfig) return null
+        return try {
+            Socks5ProxyParser.parseFields(
+                host = preferences.socks5ProxyHost,
+                port = preferences.socks5ProxyPort.toString(),
+                username = preferences.socks5ProxyUsername,
+                password = preferences.socks5ProxyPassword,
+            )
+        } catch (exception: IllegalArgumentException) {
+            Timber.e(exception, "Invalid saved SOCKS5 proxy configuration")
+            null
+        }
+    }
+}
