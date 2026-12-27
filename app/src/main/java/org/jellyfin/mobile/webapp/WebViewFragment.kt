@@ -103,6 +103,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         }
     }
     private var previousWindowFormat: Int? = null
+    private var appliedWebViewBackground: Int? = null
 
     lateinit var server: ServerEntity
         private set
@@ -216,7 +217,9 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             webView = webView,
             videoProxyEnabled = appPreferences.videoProxyEnabled,
             isOverlayCompositingActive = { videoOverlayManager?.isOverlayCompositingActive() == true },
-            applyCompositing = { visible -> updateVideoOverlayCompositing(webView, visible) },
+            applyCompositing = { visible, forceWindowFormat ->
+                updateVideoOverlayCompositing(webView, visible, forceWindowFormat)
+            },
         ).also(viewLifecycleOwner.lifecycle::addObserver)
 
         webViewBinding!!.useDifferentServerButton.setOnClickListener {
@@ -273,14 +276,24 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         videoOverlayManager = null
         previousWindowFormat?.let { format -> activity?.window?.setFormat(format) }
         previousWindowFormat = null
+        appliedWebViewBackground = null
         webViewBinding = null
     }
 
-    private fun updateVideoOverlayCompositing(webView: WebView, visible: Boolean) {
+    private fun updateVideoOverlayCompositing(
+        webView: WebView,
+        visible: Boolean,
+        forceWindowFormat: Boolean = false,
+    ) {
+        webViewBinding?.videoOverlayContainer?.isVisible = visible
         // Keep per-pixel alpha while a native video (including a paused frame) is visible,
         // so the window composites translucent subtitle backgrounds over its SurfaceView.
         val format = if (visible) PixelFormat.TRANSLUCENT else PixelFormat.OPAQUE
-        activity?.window?.setFormat(format)
+        activity?.window?.let { window ->
+            if (forceWindowFormat || window.attributes.format != format) {
+                window.setFormat(format)
+            }
+        }
         // Color.TRANSPARENT (0) lets Chromium drop the WebView layer after the GPU context
         // is lost in the background. Alpha 1 is invisible, but keeps the layer so the page
         // can composite over the SurfaceView again instead of showing the black underlay.
@@ -289,7 +302,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         } else {
             webView.context.getColor(R.color.theme_background)
         }
-        webView.setBackgroundColor(background)
+        if (appliedWebViewBackground != background) {
+            appliedWebViewBackground = background
+            webView.setBackgroundColor(background)
+        }
     }
 
     private fun WebView.initialize() {

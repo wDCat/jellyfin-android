@@ -45,7 +45,8 @@
         android:layout_height="match_parent"
         android:background="@android:color/black"
         android:clickable="false"
-        android:focusable="false" />
+        android:focusable="false"
+        android:visibility="gone" />
 
     <!-- Subtitle underlay container for ExoPlayer proxy - between video container and WebView.
          SubtitleView is a regular View (not hole-punching like SurfaceView). It sits below
