@@ -76,6 +76,14 @@ internal class PageMotion(
         private var titlePreview: SeriesPreview? = null
         private val openingTitle get() = titlePreview != null
         private val openingLibrary get() = preview != null
+        // The live series layout shows through halfway into the expansion.
+        // Other previews can wait until the motion has almost settled.
+        private val revealAt get() = when {
+            openingSeries -> 0.5f
+            openingTitle -> 0.9f
+            openingLibrary -> 0.99f
+            else -> 0.96f
+        }
         private var entrance: Origin? = null
         private var poster: Bitmap? = null
         private var departure: Bitmap? = null
@@ -229,9 +237,10 @@ internal class PageMotion(
                     if (!openingTitle) entrance = saved
                 }
                 if (openingTitle || returning) departure = bitmap
-                // The saved frame covers the entire viewport, including the
-                // bar. Live series posters and unmatched returns need WebView.
-                if (!committed && (openingLibrary || openingTitle || library != null)) page.pageCovered = true
+                // These transitions cover the whole viewport until the reveal.
+                // Keep layout and image loading live underneath the snapshot.
+                page.pageCovered = library != null ||
+                    (openingLibrary || openingSeries || openingTitle) && expansion < revealAt
                 if (card && from != null) {
                     originalPoster = from
                     val scaled = RectF(from.left * scale, from.top * scale, from.right * scale, from.bottom * scale)
@@ -328,14 +337,16 @@ internal class PageMotion(
             animator = animateFrames(350, { t ->
                 travel = t
                 if (card) movePoster()
+                if (t >= revealAt) page.pageCovered = false
             }) {
                 arrived = true
                 handoff()
             }
         }
 
+        // Queue the fence as soon as the DOM commits, so Chromium can prepare
+        // the first visible frame while the native surface is still expanding.
         private fun awaitPageDraw() {
-            if (page.pageCovered) return
             web.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) {
                     if (active !== this@Run) return
@@ -358,6 +369,7 @@ internal class PageMotion(
                 travel = t
                 if (openingSeries) movePoster()
                 expansion = (t * 1.15f).coerceAtMost(1f)
+                if (expansion >= revealAt) page.pageCovered = false
             }) {
                 arrived = true
                 handoff()
@@ -372,6 +384,7 @@ internal class PageMotion(
                 rect.inset(-from.width() * 0.15f * t, -from.height() * 0.15f * t)
                 mask = 0.24f * t
                 imageAlpha = (1f - 2.5f * t).coerceAtLeast(0f)
+                if (t >= revealAt) page.pageCovered = false
             }) {
                 arrived = true
                 handoff()
@@ -402,19 +415,18 @@ internal class PageMotion(
 
         // Motion and first draw run concurrently. Only the last crossfade waits for both.
         private fun handoff() {
-            if (page.pageCovered) {
-                page.pageCovered = false
-                if (committed) awaitPageDraw()
-                return
-            }
-            if (!arrived || !drawn) return
-            if (openingSeries) {
-                // Both posters are aligned before the first translucent frame.
-                animator = animateFrames(120, { alpha = 1f - it }, ::finish)
-                return
-            }
-            if (returning || openingLibrary || openingTitle) {
-                animator = animateFrames(if (returning) 100 else 160, { alpha = 1f - it }, ::finish)
+            if (!arrived) return
+            page.pageCovered = false
+            if (!drawn) return
+            if (openingSeries || returning || openingLibrary || openingTitle) {
+                // Only layer opacity changes. Reuse the final display list.
+                val fade = when {
+                    returning -> 100L
+                    openingSeries -> 120L
+                    else -> 160L
+                }
+                animate().alpha(0f).setDuration(fade).setInterpolator(animator?.interpolator)
+                    .withEndAction(::finish).start()
                 return
             }
             if (poster == null) return finish()
@@ -532,7 +544,6 @@ internal class PageMotion(
                 canvas.drawRoundRect(destination, targetRadius, targetRadius, paint)
             }
             val saved = entrance ?: return
-            if (openingLibrary && page.pageCovered) drawSavedBar(canvas, saved, 0f)
             if (!openingLibrary && (!committed || expansion >= 1f)) return
             val remaining = 1f - expansion
             val bottom = if (openingLibrary) saved.navTop else height.toFloat()
@@ -544,31 +555,38 @@ internal class PageMotion(
             clip.rewind()
             clip.addRoundRect(surface, corner, corner, Path.Direction.CW)
             preview?.let {
+                // The preview is opaque. Draw Home underneath it instead of
+                // building a second inverse path mask for the same boundary.
+                if (page.pageCovered) drawSavedBar(canvas, saved, 0f)
+                if (expansion < 1f) {
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, width.toFloat(), saved.navTop)
+                    paint.alpha = 255
+                    canvas.drawBitmap(saved.image, null, viewport, paint)
+                    paint.color = color
+                    paint.alpha = (mask * 255).roundToInt()
+                    canvas.drawRect(viewport, paint)
+                    canvas.restore()
+                }
                 canvas.save()
                 canvas.clipPath(clip)
                 it.draw(canvas, saved.image, viewport, saved.navTop)
                 canvas.restore()
-                if (expansion >= 1f) return
+                return
             }
             canvas.save()
             canvas.clipRect(0f, 0f, width.toFloat(), saved.navTop)
             canvas.clipOutPath(clip)
             // Soften the last narrow strips of the outgoing library along the edges.
-            paint.alpha = if (openingLibrary) 255 else (255 * (remaining * 1.6f).coerceAtMost(1f)).roundToInt()
+            paint.alpha = (255 * (remaining * 1.6f).coerceAtMost(1f)).roundToInt()
             canvas.drawBitmap(saved.image, null, viewport, paint)
-            if (openingLibrary) {
-                // Dim only the outgoing Home pixels, leaving the new grid and bar clear.
-                paint.color = color
-                paint.alpha = (mask * 255).roundToInt()
-                canvas.drawRect(viewport, paint)
-            }
             canvas.restore()
         }
 
         private fun drawSeries(canvas: Canvas, saved: Origin) {
             // Reveal the actual WebView layout inside the expanding card. Only
             // the moving poster needs a mask once the detail frame is ready.
-            if (drawn && expansion > 0.5f) {
+            if (drawn && expansion > revealAt) {
                 // WebView rounds the viewport and poster edges independently.
                 // Cover the fractional edge without moving the landing bounds.
                 val padding = resources.displayMetrics.density
@@ -614,14 +632,11 @@ internal class PageMotion(
             val corner = minOf(surface.height() / 2f, resources.displayMetrics.density * 28f * remaining)
             clip.rewind()
             clip.addRoundRect(surface, corner, corner, Path.Direction.CW)
+            departure?.let { canvas.drawBitmap(it, null, viewport, paint) }
+            canvas.drawColor((64 * expansion).roundToInt() shl 24)
             canvas.save()
             canvas.clipPath(clip)
             preview.draw(canvas)
-            canvas.restore()
-            canvas.save()
-            canvas.clipOutPath(clip)
-            departure?.let { canvas.drawBitmap(it, null, viewport, paint) }
-            canvas.drawColor((64 * expansion).roundToInt() shl 24)
             canvas.restore()
         }
 
@@ -673,6 +688,7 @@ internal class PageMotion(
             active = null
             page.pageCovered = false
             web.removeCallbacks(timeout)
+            animate().cancel()
             stopAnimator()
             library = null
             entrance = null
