@@ -46,6 +46,7 @@ import org.jellyfin.mobile.player.ui.PlayerFragment
 import org.jellyfin.mobile.player.videoproxy.VideoProxyBridge
 import org.jellyfin.mobile.player.videoproxy.VideoProxyEvent
 import org.jellyfin.mobile.setup.ConnectionHelper
+import org.jellyfin.mobile.setup.StartupProbeFragment
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.PermissionRequestHelper
 import org.jellyfin.mobile.utils.extractId
@@ -116,6 +117,7 @@ val applicationModule = module {
     viewModel { DownloadsViewModel() }
 
     // Fragments
+    fragment { StartupProbeFragment() }
     fragment { WebViewFragment() }
     fragment { PlayerFragment() }
 

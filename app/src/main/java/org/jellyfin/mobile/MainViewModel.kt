@@ -18,6 +18,9 @@ class MainViewModel(
     private val _serverState: MutableStateFlow<ServerState> = MutableStateFlow(ServerState.Pending)
     val serverState: StateFlow<ServerState> get() = _serverState
 
+    private val _verifiedServerId: MutableStateFlow<Long?> = MutableStateFlow(null)
+    val verifiedServerId: StateFlow<Long?> get() = _verifiedServerId
+
     private val _userState: MutableStateFlow<UserState> = MutableStateFlow(UserState.Pending)
     val userState: StateFlow<UserState> get() = _userState
 
@@ -31,7 +34,12 @@ class MainViewModel(
     suspend fun switchServer(hostname: String) {
         apiClientController.setupServer(hostname)
         refreshServer()
+        _verifiedServerId.value = (_serverState.value as? ServerState.Available)?.server?.id
         refreshUser()
+    }
+
+    fun markServerVerified(serverId: Long) {
+        _verifiedServerId.value = serverId
     }
 
     suspend fun setupUser(serverId: Long, userId: UUID, accessToken: String) {
@@ -53,6 +61,7 @@ class MainViewModel(
      * Temporarily unset the selected server to be able to connect to a different one
      */
     fun resetServer() {
+        _verifiedServerId.value = null
         _serverState.value = ServerState.Unset
         _userState.value = UserState.Unset
     }

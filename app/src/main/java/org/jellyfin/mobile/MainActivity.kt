@@ -20,11 +20,14 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withStarted
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.app.AppPreferences
+import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.events.ActivityEventHandler
 import org.jellyfin.mobile.player.cast.Chromecast
 import org.jellyfin.mobile.player.cast.IChromecast
@@ -32,6 +35,7 @@ import org.jellyfin.mobile.player.ui.PlayerFragment
 import org.jellyfin.mobile.settings.SettingsFragment
 import org.jellyfin.mobile.settings.Socks5ProxySettingsFragment
 import org.jellyfin.mobile.setup.ConnectFragment
+import org.jellyfin.mobile.setup.StartupProbeFragment
 import org.jellyfin.mobile.utils.AndroidVersion
 import org.jellyfin.mobile.utils.BackPressInterceptor
 import org.jellyfin.mobile.utils.BluetoothPermissionHelper
@@ -97,7 +101,7 @@ class MainActivity : AppCompatActivity() {
 
         if (startedDirectlyInSettings && !supportFragmentManager.isStateSaved) {
             startedDirectlyInSettings = false
-            handleServerState(mainViewModel.serverState.value)
+            handleServerState(mainViewModel.serverState.value, mainViewModel.verifiedServerId.value)
             return@callback
         }
 
@@ -131,7 +135,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition {
+            !startedDirectlyInSettings && mainViewModel.serverState.value is ServerState.Pending
+        }
         setupKoinFragmentFactory()
         // The app uses a dark background regardless of the system theme.
         enableEdgeToEdge(
@@ -176,9 +183,11 @@ class MainActivity : AppCompatActivity() {
 
         // Load UI
         lifecycleScope.launch {
-            mainViewModel.serverState.collectLatest { state ->
+            combine(mainViewModel.serverState, mainViewModel.verifiedServerId) { state, verifiedId ->
+                state to verifiedId
+            }.collectLatest { (state, verifiedId) ->
                 lifecycle.withStarted {
-                    handleServerState(state)
+                    handleServerState(state, verifiedId)
                 }
             }
         }
@@ -237,30 +246,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleServerState(state: ServerState) {
+    private fun handleServerState(state: ServerState, verifiedServerId: Long?) {
         if (startedDirectlyInSettings) return
-        with(supportFragmentManager) {
-            val currentFragment = findFragmentById(R.id.fragment_container)
-            if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) return
-            when (state) {
-                ServerState.Pending -> {
-                    // TODO add loading indicator
-                }
-                is ServerState.Unset -> {
-                    if (currentFragment !is ConnectFragment) {
-                        replaceFragment<ConnectFragment>()
-                    }
-                }
-                is ServerState.Available -> {
-                    if (currentFragment !is WebViewFragment || currentFragment.server != state.server) {
-                        replaceFragment<WebViewFragment>(
-                            Bundle().apply {
-                                putParcelable(Constants.FRAGMENT_WEB_VIEW_EXTRA_SERVER, state.server)
-                            },
-                        )
-                    }
+        val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) return
+        when (state) {
+            ServerState.Pending -> {
+                // System splash screen stays visible while loading the saved server.
+            }
+            is ServerState.Unset -> {
+                if (currentFragment !is ConnectFragment) {
+                    supportFragmentManager.replaceFragment<ConnectFragment>()
                 }
             }
+            is ServerState.Available -> supportFragmentManager.showServerFragment(
+                server = state.server,
+                verifiedServerId = verifiedServerId,
+                currentFragment = currentFragment,
+            )
         }
     }
 
@@ -311,5 +314,22 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_STARTED_DIRECTLY_IN_SETTINGS = "started_directly_in_settings"
+    }
+}
+
+private fun FragmentManager.showServerFragment(
+    server: ServerEntity,
+    verifiedServerId: Long?,
+    currentFragment: Fragment?,
+) {
+    val args = Bundle().apply {
+        putParcelable(Constants.FRAGMENT_WEB_VIEW_EXTRA_SERVER, server)
+    }
+    if (verifiedServerId != server.id) {
+        if (currentFragment !is StartupProbeFragment || currentFragment.server != server) {
+            replaceFragment<StartupProbeFragment>(args)
+        }
+    } else if (currentFragment !is WebViewFragment || currentFragment.server != server) {
+        replaceFragment<WebViewFragment>(args)
     }
 }

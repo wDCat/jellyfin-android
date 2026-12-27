@@ -330,4 +330,16 @@
     <string name="toast_startup_cache_cleared">Cache cleared</string>
     <string name="bookshelf_connection_error_message">Check your network connection and try again.</string>
     <string name="bookshelf_connection_error_retry">Retry</string>
+    <string name="startup_probe_connecting">Connecting to server…</string>
+    <string name="startup_probe_connecting_via_proxy">Connecting to server via proxy…</string>
+    <string name="startup_probe_connected">Connected, loading…</string>
+    <string name="startup_probe_failed">Unable to connect to server</string>
+    <string name="startup_probe_retry">Retry</string>
+    <string name="startup_probe_error_timeout">Connection timed out</string>
+    <string name="startup_probe_error_dns">Unable to resolve server address</string>
+    <string name="startup_probe_error_refused">Connection refused</string>
+    <string name="startup_probe_error_ssl">SSL/TLS handshake failed</string>
+    <string name="startup_probe_error_invalid_url">Invalid server address</string>
+    <string name="startup_probe_error_http">Server returned HTTP %1$d</string>
+    <string name="startup_probe_error_network">Network error: %1$s</string>
 </resources>
