@@ -78,13 +78,23 @@
     function cancelArtwork(id) {
         if (!early || early.id !== id) return;
         clearArtwork();
+        if (previewGrid?.id === id) releaseGrid();
         send('cancel', id);
+    }
+
+    let previewGrid;
+    function releaseGrid() {
+        if (!previewGrid) return;
+        if (previewGrid.idle !== undefined) window.cancelIdleCallback(previewGrid.idle);
+        previewGrid.tab.removeAttribute('data-android-grid-preview');
+        previewGrid.tab.classList.remove('no-image-fade');
+        previewGrid = null;
     }
 
     function commitLibraryPreview(pending) {
         if (early !== pending) return;
         clearArtwork();
-        send('commit', pending.id, { width: viewportWidth() });
+        if (!send('commit', pending.id, { width: viewportWidth() })) releaseGrid();
     }
 
     // Android is already expanding the placeholder page. Retire it when the
@@ -92,6 +102,14 @@
     function awaitLibraryRows(pending) {
         const page = document.querySelector('.mainAnimatedPage:not(.hide,.view-preparing)');
         const tab = page?.querySelector('.pageTabContent.is-active') || page?.querySelector('.pageTabContent:not(.hide)');
+        // The native preview already crossfades the whole grid. Let the Web
+        // image loader retire blurhashes without animating each cover too.
+        releaseGrid();
+        if (tab && !tab.classList.contains('no-image-fade')) {
+            tab.classList.add('no-image-fade');
+            if (!window.scrollY && !tab.scrollTop && !page.scrollTop) tab.setAttribute('data-android-grid-preview', '');
+            previewGrid = { tab, id: pending.id };
+        }
         const ready = () => tab.querySelector('.card, .listItem') ||
             tab.querySelector('.noItemsMessage')?.getClientRects().length;
         if (!tab?.querySelector('.itemsContainer') || ready()) return commitLibraryPreview(pending);
@@ -278,6 +296,14 @@
     css.textContent = `
         :root.layout-mobile[data-theme="material3"] {
             --android-safe-area-top: env(safe-area-inset-top, 0px);
+        }
+        /* Leave the first five rows of the three-column grid at their real
+           size. Estimate only distant rows while the preview is on screen. */
+        @media (max-width: 699px) {
+            .libraryPage [data-android-grid-preview] .itemsContainer.vertical-wrap > .card.portraitCard:nth-child(n+16) {
+                content-visibility: auto;
+                contain-intrinsic-block-size: auto 57vw;
+            }
         }
         :root.layout-mobile[data-theme="material3"] .homePage :is(
             [data-home-section="smalllibrarytiles"] .card, .homeLibraryButton, .card[data-type="Series"]
@@ -909,6 +935,7 @@
             schedule();
         } else {
             cardOrigin = null;
+            releaseGrid();
             if (document.startViewTransition === startTransition) document.startViewTransition = original;
             state.disconnect();
             music?.release();
@@ -946,6 +973,13 @@
             configure(false);
         }
         if (early?.id === id && type === 'covered') early.captured = true;
+        if (previewGrid?.id === id && (type === 'finished' || type === 'skip')) {
+            // Removing containment lays out the remaining rows. Keep that
+            // work off the last fade frame and let queued image loads settle.
+            if (type === 'finished' && window.requestIdleCallback) {
+                previewGrid.idle = window.requestIdleCallback(releaseGrid, { timeout: 200 });
+            } else releaseGrid();
+        }
         if (early?.id === id && (type === 'finished' || type === 'skip')) {
             clearArtwork();
         }
