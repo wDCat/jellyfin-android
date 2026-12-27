@@ -4,15 +4,16 @@ import android.view.View
 import android.webkit.WebView
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import org.jellyfin.mobile.utils.AndroidVersion
 import timber.log.Timber
 
 /**
  * Restores the WebView compositor after the activity window surface is destroyed.
  *
- * A long background drops the WebView GPU context. Video-proxy mode makes that visible:
- * the page is transparent, the underlay is black, and ExoPlayer's SurfaceView is a separate
- * surface that still shows the last frame. The page stays black until the next touch produces
- * a frame. This observer produces that frame on resume.
+ * A long background drops the WebView GPU context or freezes the renderer process.
+ * Video-proxy mode makes that visible: the page is transparent, the underlay is black,
+ * and ExoPlayer's SurfaceView is a separate surface that still shows the last frame.
+ * This observer nudges Blink on resume and retries until a visual frame is committed.
  */
 internal class WebViewCompositorRecovery(
     private val webView: WebView,
@@ -20,27 +21,43 @@ internal class WebViewCompositorRecovery(
     private val isOverlayCompositingActive: () -> Boolean,
     private val applyCompositing: (Boolean) -> Unit,
 ) : DefaultLifecycleObserver {
-    private var redraw: Runnable? = null
-    private var delayedRedraw: Runnable? = null
+    private val scheduled = mutableListOf<Runnable>()
+    private var resumeGeneration = 0L
 
     override fun onStart(owner: LifecycleOwner) {
         // The window surface is recreated here. Re-apply the overlay format before the first
         // draw so a resumed translucent window is not stuck on an opaque or black buffer.
-        if (videoProxyEnabled) applyCompositing(isOverlayCompositingActive())
+        if (videoProxyEnabled && webView.isAttachedToWindow) applyCompositing(isOverlayCompositingActive())
     }
 
     override fun onResume(owner: LifecycleOwner) {
+        if (!webView.isAttachedToWindow) return
         // The system pauses WebView rendering while the window is stopped.
         webView.onResume()
         webView.resumeTimers()
         cancel()
+        val generation = ++resumeGeneration
         val immediate = Runnable { forceFrame() }
-        val delayed = Runnable { forceFrame() }
-        redraw = immediate
-        delayedRedraw = delayed
-        // The new window surface may not exist on the first traversal. Nudge again once it does.
+        scheduled += immediate
         webView.post(immediate)
-        webView.postDelayed(delayed, COMPOSITOR_REDRAW_DELAY_MS)
+
+        // Retry with backoff if the renderer or GPU context is still waking up from a freeze.
+        for (delayMs in RETRY_DELAYS_MS) {
+            val retry = Runnable { forceFrame() }
+            scheduled += retry
+            webView.postDelayed(retry, delayMs)
+        }
+
+        if (AndroidVersion.isAtLeastM) {
+            webView.postVisualStateCallback(
+                generation,
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (requestId == resumeGeneration) cancel()
+                    }
+                },
+            )
+        }
     }
 
     override fun onPause(owner: LifecycleOwner) {
@@ -52,11 +69,12 @@ internal class WebViewCompositorRecovery(
         owner.lifecycle.removeObserver(this)
     }
 
-    private fun cancel() {
-        redraw?.let(webView::removeCallbacks)
-        delayedRedraw?.let(webView::removeCallbacks)
-        redraw = null
-        delayedRedraw = null
+    fun cancel() {
+        resumeGeneration++
+        for (runnable in scheduled) {
+            webView.removeCallbacks(runnable)
+        }
+        scheduled.clear()
     }
 
     private fun forceFrame() {
@@ -72,7 +90,7 @@ internal class WebViewCompositorRecovery(
     }
 
     private companion object {
-        const val COMPOSITOR_REDRAW_DELAY_MS = 300L
+        val RETRY_DELAYS_MS = longArrayOf(300L, 1000L, 2000L)
 
         // A layout read plus a composited transform wakes Blink after the renderer was frozen.
         // The transform is cleared in the same turn so it cannot stick if the frame is dropped.
