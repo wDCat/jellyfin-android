@@ -5,12 +5,15 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +25,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isInvisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -34,6 +38,7 @@ import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.dao.ServerDao
 import org.jellyfin.mobile.databinding.ViewBookshelfConnectionErrorBinding
 import org.jellyfin.mobile.network.HostsWebViewProxy
+import org.jellyfin.mobile.utils.AndroidVersion
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.applyDefault
 import org.jellyfin.mobile.utils.getWebViewMajorVersion
@@ -42,6 +47,7 @@ import org.jellyfin.mobile.utils.toast
 import org.jellyfin.sdk.api.client.ApiClient
 import org.json.JSONObject
 import org.koin.android.ext.android.inject
+import timber.log.Timber
 
 class BookshelfActivity : AppCompatActivity() {
     private val preferences: AppPreferences by inject()
@@ -144,6 +150,9 @@ class BookshelfActivity : AppCompatActivity() {
             ViewCompat.requestApplyInsets(container)
         }
         settings.applyDefault()
+        if (AndroidVersion.isAtLeastO) {
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
+        }
         val origin = webRoot.toHttpUrl().newBuilder().encodedPath("/").build().toString().removeSuffix("/")
         val initializeDeviceId = """
             (() => {
@@ -186,6 +195,22 @@ class BookshelfActivity : AppCompatActivity() {
                 val url = request.url.buildUpon().clearQuery().fragment(null).build()
                 if (!request.isForMainFrame || url != webRoot.toUri()) return false
                 openJellyfin()
+                return true
+            }
+
+            @RequiresApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (webView !== view) return true
+                Timber.w(
+                    "Bookshelf WebView render process gone (didCrash=%s, priority=%d)",
+                    detail.didCrash(),
+                    detail.rendererPriorityAtExit(),
+                )
+                releaseWebView()
+                serverId = null
+                if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    openSelectedServer()
+                }
                 return true
             }
         }

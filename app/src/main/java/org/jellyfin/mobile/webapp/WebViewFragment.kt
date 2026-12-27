@@ -61,6 +61,7 @@ import org.jellyfin.sdk.api.client.ApiClient
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.core.qualifier.named
+import timber.log.Timber
 import java.net.InetAddress
 
 class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClient.FileChooserListener {
@@ -83,6 +84,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val mediaSegments: MediaSegments by inject()
     private var videoOverlayManager: VideoOverlayManager? = null
     private var nativeUi: NativeMaterialUi? = null
+    private var compositorRecovery: WebViewCompositorRecovery? = null
+    private var pendingRenderProcessRecoveryUrl: String? = null
+    private var initialUrl: String? = null
+
     // Settings overlays this fragment, so closing it does not necessarily call onResume.
     private val nativeUiPreference = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Constants.PREF_NATIVE_MATERIAL_UI) nativeUi?.setEnabled(appPreferences.nativeMaterialUi)
@@ -115,6 +120,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         server = requireNotNull(requireArguments().getParcelableCompat(FRAGMENT_WEB_VIEW_EXTRA_SERVER)) {
             "Server entity has not been supplied!"
         }
+        initialUrl = requireArguments().getString(EXTRA_INITIAL_URL)
 
         assetsPathHandler = AssetsPathHandler(requireContext())
         jellyfinWebViewClient = object : JellyfinWebViewClient(
@@ -143,6 +149,11 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
             override fun onErrorReceived() {
                 handleError()
+            }
+
+            override fun onRenderProcessGone(didCrash: Boolean): Boolean {
+                handleRenderProcessGone(didCrash)
+                return true
             }
         }
         externalPlayer = ExternalPlayer(requireContext(), this, requireActivity().activityResultRegistry)
@@ -190,14 +201,12 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
         // Setup WebView
         webView.initialize()
-        viewLifecycleOwner.lifecycle.addObserver(
-            WebViewCompositorRecovery(
-                webView = webView,
-                videoProxyEnabled = appPreferences.videoProxyEnabled,
-                isOverlayCompositingActive = { videoOverlayManager?.isOverlayCompositingActive() == true },
-                applyCompositing = { visible -> updateVideoOverlayCompositing(webView, visible) },
-            ),
-        )
+        compositorRecovery = WebViewCompositorRecovery(
+            webView = webView,
+            videoProxyEnabled = appPreferences.videoProxyEnabled,
+            isOverlayCompositingActive = { videoOverlayManager?.isOverlayCompositingActive() == true },
+            applyCompositing = { visible -> updateVideoOverlayCompositing(webView, visible) },
+        ).also(viewLifecycleOwner.lifecycle::addObserver)
 
         webViewBinding!!.useDifferentServerButton.setOnClickListener {
             webView.removeCallbacks(timeoutRunnable)
@@ -220,6 +229,17 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     override fun onResume() {
         super.onResume()
+        val recoveryUrl = pendingRenderProcessRecoveryUrl
+        if (recoveryUrl != null && isAdded && !parentFragmentManager.isStateSaved) {
+            pendingRenderProcessRecoveryUrl = null
+            parentFragmentManager.replaceFragment<WebViewFragment>(
+                Bundle().apply {
+                    putParcelable(FRAGMENT_WEB_VIEW_EXTRA_SERVER, server)
+                    putString(EXTRA_INITIAL_URL, recoveryUrl)
+                },
+            )
+            return
+        }
         videoOverlayManager?.resumePlaybackInfo()
         val webView = webViewBinding?.webView ?: return
         if (loadedHosts != null && loadedHosts != customHosts.entries) {
@@ -234,6 +254,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     override fun onDestroyView() {
         appPreferences.unregisterListener(nativeUiPreference)
+        compositorRecovery?.cancel()
+        compositorRecovery = null
         nativeUi?.release()
         nativeUi = null
         super.onDestroyView()
@@ -276,6 +298,11 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             this@WebViewFragment,
             videoProxyEnabled = appPreferences.videoProxyEnabled,
         )
+        if (AndroidVersion.isAtLeastO) {
+            // Keep the renderer bound to the host process priority when hidden so vendor
+            // freezers and LMK do not prematurely freeze or kill it ahead of the app.
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
+        }
         settings.applyDefault()
         // Native-to-web fallback finishes after the original play gesture has expired.
         settings.mediaPlaybackRequiresUserGesture = false
@@ -304,7 +331,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
                 return@ensureApplied
             }
             loadedHosts = customHosts.entries
-            webView.loadUrl("${server.hostname.trimEnd('/')}/")
+            val targetUrl = initialUrl?.also { initialUrl = null } ?: "${server.hostname.trimEnd('/')}/"
+            webView.loadUrl(targetUrl)
             webView.postDelayed(timeoutRunnable, Constants.INITIAL_CONNECTION_TIMEOUT)
             webView.postDelayed(showLoadingContainerRunnable, Constants.SHOW_PROGRESS_BAR_DELAY)
         }
@@ -369,6 +397,41 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         }
     }
 
+    private fun handleRenderProcessGone(didCrash: Boolean) {
+        val binding = webViewBinding ?: return
+        val webView = binding.webView
+        val baseUrl = "${server.hostname.trimEnd('/')}/"
+        val currentUrl = webView.url
+        val recoveryUrl = if (!currentUrl.isNullOrBlank() && currentUrl.startsWith(baseUrl)) {
+            currentUrl
+        } else {
+            baseUrl
+        }
+        Timber.w("Recovering WebView after render process gone (didCrash=%s, url=%s)", didCrash, recoveryUrl)
+        connected = false
+        webView.removeCallbacks(timeoutRunnable)
+        webView.removeCallbacks(showLoadingContainerRunnable)
+        compositorRecovery?.cancel()
+        compositorRecovery = null
+        nativeUi?.release()
+        nativeUi = null
+        videoOverlayManager?.release()
+        videoOverlayManager = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+
+        if (isAdded && !parentFragmentManager.isStateSaved) {
+            parentFragmentManager.replaceFragment<WebViewFragment>(
+                Bundle().apply {
+                    putParcelable(FRAGMENT_WEB_VIEW_EXTRA_SERVER, server)
+                    putString(EXTRA_INITIAL_URL, recoveryUrl)
+                },
+            )
+        } else {
+            pendingRenderProcessRecoveryUrl = recoveryUrl
+        }
+    }
+
     private fun handleError() {
         connected = false
         onSelectServer(error = true)
@@ -381,5 +444,6 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     private companion object {
         const val OVERLAY_WEB_VIEW_BACKGROUND = 0x01000000
+        const val EXTRA_INITIAL_URL = "org.jellyfin.mobile.intent.extra.INITIAL_URL"
     }
 }
