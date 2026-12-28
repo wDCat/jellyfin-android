@@ -39,6 +39,7 @@ import java.util.Locale
 interface VideoProxyPlayerCallback {
     fun onStateChanged(videoId: String, state: VideoProxyPlayerState)
     fun onBuffering(videoId: String, isBuffering: Boolean)
+    fun onLoadFailure(videoId: String, error: PlaybackException)
     fun onError(videoId: String, errorCode: Int, errorMessage: String)
     fun onTracksChanged(videoId: String, audioTracks: List<ProxyTrackInfo>, subtitleTracks: List<ProxyTrackInfo>)
     fun onVideoSizeChanged(videoId: String, width: Int, height: Int, pixelWidthHeightRatio: Float)
@@ -183,6 +184,8 @@ class VideoProxyPlayer(
     private var audioDecoderName: String = "N/A"
     private var droppedFrameCount: Long = 0
     private var currentSourceUrl: String = ""
+    var hasStartedPlayback = false
+        private set
 
     /**
      * Initialize the ExoPlayer instance.
@@ -343,6 +346,14 @@ class VideoProxyPlayer(
         subtitleView = view
     }
 
+    fun beginResolution() {
+        if (currentSourceUrl.isEmpty()) return
+        currentSourceUrl = ""
+        player?.stop()
+        player?.clearMediaItems()
+        _currentState = VideoProxyPlayerState(paused = player?.playWhenReady != true)
+    }
+
     /**
      * Load and prepare a video source.
      */
@@ -350,7 +361,8 @@ class VideoProxyPlayer(
         downloadSpeedMeter.reset()
         val player = player ?: return
         
-        Timber.d("Setting source for $videoId: $url")
+        Timber.d("Setting source for $videoId")
+        hasStartedPlayback = false
         currentSourceUrl = url
         reportedVideoSize = VideoSize.UNKNOWN
         performance.decoderChanged()
@@ -714,6 +726,7 @@ class VideoProxyPlayer(
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying) hasStartedPlayback = true
         performance.resetWindow()
         Timber.d("Is playing changed for $videoId: $isPlaying")
         // Buffering/suppression does not change HTMLMediaElement.paused.
@@ -773,6 +786,11 @@ class VideoProxyPlayer(
         }
     }
 
+    fun retryLoad() {
+        // prepare() on the same idle player retains the media item, position and playWhenReady.
+        player?.prepare()
+    }
+
     override fun onPlayerError(error: PlaybackException) {
         if (shouldRetryWithSoftwareDecoding(error)) {
             Timber.w(error, "Video decoder failed for $videoId, retrying with FFmpeg/software decoding")
@@ -791,7 +809,7 @@ class VideoProxyPlayer(
             PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
             PlaybackException.ERROR_CODE_TIMEOUT,
-            -> 2 // MEDIA_ERR_NETWORK
+            -> return callback.onLoadFailure(videoId, error)
             PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
             PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,

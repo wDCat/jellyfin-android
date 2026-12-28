@@ -28,6 +28,7 @@ import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.MainViewModel
+import okhttp3.OkHttpClient
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.app.VIDEO_PROXY_EVENT_CHANNEL
@@ -73,6 +74,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val socks5Proxy: Socks5Proxy by inject()
     private val hostsWebViewProxy: HostsWebViewProxy by inject()
     private val webViewImageCache: WebViewImageCache by inject()
+    private val httpClient: OkHttpClient by inject()
     private val mediaSourceFactory: MediaSource.Factory by inject()
     private var loadedNetworkState: WebViewNetworkState? = null
     private val mainViewModel: MainViewModel by activityViewModel()
@@ -198,6 +200,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
                 apiClient = apiClient,
                 deviceProfileBuilder = deviceProfileBuilder,
                 mediaSourceFactory = mediaSourceFactory,
+                httpClient = httpClient,
                 playbackAnimationEnd = { nativeUi?.playbackAnimationEnd ?: 0L },
                 onOverlayVisibilityChanged = { visible -> updateVideoOverlayCompositing(webView, visible) },
             ).also { manager ->

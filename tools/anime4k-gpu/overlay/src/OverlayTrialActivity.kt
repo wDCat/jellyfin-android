@@ -96,7 +96,7 @@ class OverlayTrialActivity : ComponentActivity() {
         }
         window.insetsController?.hide(WindowInsets.Type.systemBars())
         val callbacks = WebappFunctionChannel()
-        manager = VideoOverlayManager(this, get(), callbacks, lifecycleScope, get(), get(), get(), get()) {}
+        manager = VideoOverlayManager(this, get(), callbacks, lifecycleScope, get(), get(), get(), get(), httpClient = get()) {}
         manager.initialize(video, subs, web)
         lifecycleScope.launch { for (script in callbacks) web.evaluateJavascript(script, null) }
 

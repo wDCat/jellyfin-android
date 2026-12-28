@@ -1879,7 +1879,7 @@
     // Render in the WebView to inherit MD3 tokens and live theme changes directly.
     let bitrateChip = null;
     let bitrateChipVideoId = null;
-    function updateBitrateChip(videoId, text) {
+    function updateBitrateChip(videoId, text, stopped = false) {
         const state = proxiedVideos.get(videoId);
         if (text == null || !state?.isProxied || !state.originalVideo.isConnected) {
             bitrateChip?.remove();
@@ -1900,7 +1900,7 @@
                 right: 12px;
                 z-index: 2147483647;
                 box-sizing: border-box;
-                width: 112px;
+                min-width: 112px;
                 max-width: calc(100vw - 24px);
                 padding: 6px 10px;
                 border: 0;
@@ -1921,8 +1921,22 @@
             `;
             const label = document.createElement('span');
             label.className = 'videoProxyBitrateText';
-            label.style.cssText = 'flex: 1; min-width: 0; overflow: hidden; text-overflow: clip;';
-            bitrateChip.append(createBitrateLoadingIndicator(), label);
+            label.style.cssText = 'min-width: 0; overflow: hidden; text-overflow: ellipsis;';
+            bitrateChip.append(label);
+        }
+        if (bitrateChip.dataset.stopped !== String(stopped)) {
+            bitrateChip.dataset.stopped = String(stopped);
+            bitrateChip.querySelector('.videoProxyBitrateLoadingIndicator, .videoProxyLoadError')?.remove();
+            if (stopped) {
+                const warning = document.createElement('span');
+                warning.className = 'videoProxyLoadError';
+                warning.setAttribute('aria-hidden', 'true');
+                warning.style.cssText = 'flex: 0 0 16px; text-align:center; font: bold 16px/16px sans-serif; color:var(--md-sys-color-error, #ffb4ab);';
+                warning.textContent = '\u26a0\ufe0e';
+                bitrateChip.prepend(warning);
+            } else {
+                bitrateChip.prepend(createBitrateLoadingIndicator());
+            }
         }
         bitrateChipVideoId = videoId;
         const label = bitrateChip.querySelector('.videoProxyBitrateText');
@@ -1988,7 +2002,12 @@
             proxyState.syncClock(timeChanged ? proxyState._currentTime : null);
             if (previousDuration !== proxyState._duration) proxyState.dispatchEvent('durationchange');
             if (previousBuffered !== proxyState._buffered) proxyState.dispatchEvent('progress');
-            if (previousPaused !== proxyState._paused) proxyState.dispatchEvent(proxyState._paused ? 'pause' : 'play');
+            if (previousPaused !== proxyState._paused) {
+                if (proxyState._paused) {
+                    proxyState.settlePlayPromises(new DOMException('Playback was paused', 'AbortError'));
+                }
+                proxyState.dispatchEvent(proxyState._paused ? 'pause' : 'play');
+            }
             if (ended) proxyState.dispatchEvent('ended');
             if (state.readyState !== undefined) {
                 if (previousReadyState < 1 && state.readyState >= 1) proxyState.dispatchEvent('loadedmetadata');

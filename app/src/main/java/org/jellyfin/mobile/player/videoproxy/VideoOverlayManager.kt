@@ -16,7 +16,9 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -27,8 +29,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
+import org.jellyfin.mobile.player.PlayerException
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.source.MediaSourceResolver
 import org.jellyfin.mobile.utils.Constants
@@ -40,6 +44,7 @@ import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
@@ -61,12 +66,17 @@ class VideoOverlayManager(
     private val apiClient: ApiClient,
     private val deviceProfileBuilder: DeviceProfileBuilder,
     private val mediaSourceFactory: MediaSource.Factory,
+    httpClient: OkHttpClient,
     private val playbackAnimationEnd: () -> Long = { 0L },
     private val onOverlayVisibilityChanged: (Boolean) -> Unit,
 ) : VideoProxyPlayerCallback {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingDestroy: Runnable? = null
+    private val recoveries = mutableMapOf<String, VideoLoadRecovery>()
+    private val openList = OpenListResolver(httpClient, Util.getUserAgent(context, Constants.APP_INFO_NAME))
+    private data class LoadStatus(val text: String, val since: Long? = null)
+    private val loadStatuses = mutableMapOf<String, LoadStatus>()
     private val resolutionJobs = mutableMapOf<String, Job>()
     private val enhancementRequests = mutableMapOf<String, VideoProxyEvent.SetEnhancement>()
     private val fullscreenVideos = mutableSetOf<String>()
@@ -294,6 +304,8 @@ class VideoOverlayManager(
      */
     private fun destroyVideoOverlay(videoId: String) {
         val player = players[videoId] ?: return
+        recoveries.remove(videoId)?.cancel()
+        clearLoadStatus(videoId)
         val end = playbackAnimationEnd()
         if (players.size == 1 && end > SystemClock.uptimeMillis()) {
             // Stop sound and work now. Keep codec shutdown and window format
@@ -346,9 +358,41 @@ class VideoOverlayManager(
      * Set the video source URL.
      */
     private fun setVideoSource(videoId: String, src: String) {
-        Timber.d("Setting video source for $videoId: $src")
+        val player = players[videoId] ?: return
         resolutionJobs.remove(videoId)?.cancel()
-        players[videoId]?.setSource(src)
+        recoveries.remove(videoId)?.cancel()
+        prepareSource(videoId, player, src)
+    }
+
+    private fun prepareSource(videoId: String, player: VideoProxyPlayer, src: String) {
+        val url = openList.downloadUrl(src)
+        if (url == null) {
+            clearLoadStatus(videoId)
+            player.setSource(src)
+            return
+        }
+        player.beginResolution()
+        val start = SystemClock.elapsedRealtime()
+        loadStatuses[videoId] = LoadStatus(context.getString(R.string.video_resolving, url.host), start)
+        refreshBitrateIndicator()
+        resolutionJobs[videoId] = coroutineScope.launch {
+            val target = try {
+                openList.resolve(url)
+            } catch (error: IOException) {
+                if (!isActive || released || players[videoId] !== player) return@launch
+                val title = context.getString(R.string.video_resolution_failed, url.host, SystemClock.elapsedRealtime() - start)
+                recovery(videoId).resolutionFailed(player, title, error) { prepareSource(videoId, player, src) }
+                return@launch
+            }
+            if (!isActive || released || players[videoId] !== player) return@launch
+            Timber.d("Resolved OpenList host %s in %d ms", url.host, SystemClock.elapsedRealtime() - start)
+            clearLoadStatus(videoId)
+            player.setSource(target)
+        }
+    }
+
+    private fun clearLoadStatus(videoId: String) {
+        if (loadStatuses.remove(videoId) != null) refreshBitrateIndicator()
     }
 
     /**
@@ -362,10 +406,18 @@ class VideoOverlayManager(
     private fun resolveAndSetVideoSource(videoId: String, itemId: String, mediaSourceId: String) {
         resolutionJobs.remove(videoId)?.cancel()
         val player = players[videoId] ?: return
+        recoveries.remove(videoId)?.cancel()
+        resolveSource(videoId, player, itemId, mediaSourceId)
+    }
+
+    private fun resolveSource(videoId: String, player: VideoProxyPlayer, itemId: String, mediaSourceId: String) {
         val itemUuid = itemId.toUUIDOrNull() ?: run {
             callJavaScript("onError", videoId, MEDIA_ERR_SRC_NOT_SUPPORTED, "Invalid item ID")
             return
         }
+        player.beginResolution()
+        loadStatuses[videoId] = LoadStatus(context.getString(R.string.video_resolving, "Jellyfin"), SystemClock.elapsedRealtime())
+        refreshBitrateIndicator()
         val profile = deviceProfileBuilder.getExternalPlayerProfile()
         resolutionJobs[videoId] = coroutineScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -392,9 +444,15 @@ class VideoOverlayManager(
                     mediaSourceId = source.id,
                     playSessionId = source.playSessionId,
                 )
-                player.setSource(url)
+                recoveries.remove(videoId)?.cancel()
+                prepareSource(videoId, player, url)
             }.onFailure { error ->
                 Timber.e(error, "Failed to resolve media source for $videoId")
+                if (error is PlayerException.NetworkFailure) {
+                    recovery(videoId).failed(player, error) { resolveSource(videoId, player, itemId, mediaSourceId) }
+                    return@launch
+                }
+                clearLoadStatus(videoId)
                 callJavaScript(
                     "onError",
                     videoId,
@@ -411,6 +469,7 @@ class VideoOverlayManager(
     private fun playVideo(videoId: String) {
         Timber.d("Playing video $videoId")
         setOverlayVisibility(videoId, View.VISIBLE)
+        recoveries[videoId]?.retryIfStopped()
         players[videoId]?.play()
     }
 
@@ -693,6 +752,7 @@ class VideoOverlayManager(
     }
 
     override fun onStateChanged(videoId: String, state: VideoProxyPlayerState) {
+        if (state.readyState == 4 && !state.paused) recoveries[videoId]?.progress(state.currentTimeMs)
         val json = JSONObject().apply {
             put("currentTime", state.currentTimeMs)
             put("duration", state.durationMs)
@@ -709,6 +769,25 @@ class VideoOverlayManager(
     override fun onBuffering(videoId: String, isBuffering: Boolean) {
         callJavaScript("onBuffering", videoId, isBuffering)
         updateBitrateIndicator(videoId, isBuffering)
+    }
+
+    private fun recovery(videoId: String) =
+        recoveries.getOrPut(videoId) {
+            VideoLoadRecovery(checkNotNull(overlayContainer), coroutineScope) {
+                val status = loadStatuses[videoId]
+                val message = if (status?.since != null) R.string.video_resolve_error else R.string.video_load_failed
+                loadStatuses[videoId] = LoadStatus(context.getString(message))
+                refreshBitrateIndicator()
+            }
+        }
+
+    override fun onLoadFailure(videoId: String, error: PlaybackException) {
+        val player = players[videoId] ?: return
+        if (released || pendingDestroy != null && players.size == 1) return
+        recovery(videoId).failed(player, error) {
+            clearLoadStatus(videoId)
+            player.retryLoad()
+        }
     }
 
     override fun onError(videoId: String, errorCode: Int, errorMessage: String) {
@@ -763,7 +842,18 @@ class VideoOverlayManager(
         refreshBitrateIndicator()
     }
 
+    private fun showLoadStatus(id: String, status: LoadStatus) {
+        val elapsed = status.since?.let { (SystemClock.elapsedRealtime() - it) / 1000.0 }
+        val text = if (elapsed == null) status.text else String.format(java.util.Locale.US, "%s · %.1f s", status.text, elapsed)
+        callJavaScript("onBitrateIndicator", id, text, elapsed == null)
+    }
+
     private fun refreshBitrateIndicator() {
+        val active = loadStatuses.entries.firstOrNull { it.key in fullscreenVideos } ?: loadStatuses.entries.firstOrNull()
+        active?.let { (id, status) ->
+            showLoadStatus(id, status)
+            return
+        }
         val videoId = bufferingVideos.firstOrNull { players.containsKey(it) }
         val player = videoId?.let { players[it] }
         if (player == null) {
@@ -802,7 +892,7 @@ class VideoOverlayManager(
                     statsUpdateCounter = 0
                     playbackInfo.update(webView)
                     // Refresh bitrate indicator while buffering to show recent download speed
-                    if (bufferingVideos.isNotEmpty()) {
+                    if (bufferingVideos.isNotEmpty() || loadStatuses.values.any { it.since != null }) {
                         try {
                             refreshBitrateIndicator()
                         } catch (e: Exception) {
@@ -828,6 +918,8 @@ class VideoOverlayManager(
         volumeDialog?.dismiss()
         volumeDialog = null
         eventJob?.cancel()
+        recoveries.values.forEach { it.cancel() }
+        recoveries.clear()
         resolutionJobs.values.forEach { it.cancel() }
         resolutionJobs.clear()
         fullscreenVideos.clear()
@@ -862,6 +954,7 @@ class VideoOverlayManager(
         subtitleContainer = null
         webView = null
         playbackInfo.release()
+        loadStatuses.clear()
         bufferingVideos.clear()
     }
 

@@ -360,6 +360,11 @@
     <string name="startup_probe_connecting_via_proxy">Connecting to server via proxy…</string>
     <string name="startup_probe_connected">Connected, loading…</string>
     <string name="startup_probe_failed">Unable to connect to server</string>
+    <string name="video_resolving">Resolving %1$s</string>
+    <string name="video_resolution_failed">Failed to resolve %1$s after %2$d ms</string>
+    <string name="video_resolve_error">Resolution failed</string>
+    <string name="video_load_failed">Video loading failed</string>
+    <string name="video_load_details">Playback position: %1$d s\nAutomatic retries: %2$d\n%3$s\n\nCheck your connection and the video source, then retry.</string>
     <string name="startup_probe_retry">Retry</string>
     <string name="startup_probe_error_timeout">Connection timed out</string>
     <string name="startup_probe_error_dns">Unable to resolve server address</string>
