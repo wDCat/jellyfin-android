@@ -20,12 +20,18 @@ class VideoProxyDownloadSpeedMeter(private val delegate: BandwidthMeter) : Bandw
     private val bytes = LongArray(BUCKET_COUNT)
     private val delegateListener = delegate.transferListener
 
+    @Volatile
+    private var activeUrl: String = ""
+
     override fun getTransferListener(): TransferListener = this
 
     fun reset() = synchronized(lock) {
         ticks.fill(-1L)
         bytes.fill(0L)
+        activeUrl = ""
     }
+
+    fun getActiveUrl(): String = activeUrl
 
     fun getDownloadSpeedBps(): Long = synchronized(lock) {
         val tick = SystemClock.elapsedRealtime() / BUCKET_MS
@@ -38,6 +44,8 @@ class VideoProxyDownloadSpeedMeter(private val delegate: BandwidthMeter) : Bandw
     }
 
     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        val uri = source.uri?.toString()?.takeIf { it.isNotBlank() } ?: dataSpec.uri.toString()
+        if (uri.isNotBlank()) activeUrl = uri
         delegateListener?.onTransferStart(source, dataSpec, isNetwork)
     }
 

@@ -19,6 +19,9 @@
     // AVC support alone does not imply High 10 support. Keep server-transcoded
     // playback in the browser when Android cannot decode the original stream.
     const codecCapabilities = JSON.parse(window.NativeInterface.getCodecCapabilities());
+    const nativeVideoCodecSet = new Set(
+        (codecCapabilities.nativeVideoCodecs || []).map(codec => String(codec).toLowerCase()),
+    );
 
     function isHigh10Stream(stream) {
         return stream?.Codec?.toLowerCase() === 'h264' &&
@@ -202,8 +205,10 @@
         }
 
         const videoStream = mediaSource?.MediaStreams?.find(stream => stream.Type === 'Video');
+        const videoCodec = (videoStream?.Codec || videoStream?.codec || '').toLowerCase();
         const isHigh10 = isHigh10Stream(videoStream);
-        const nativeVideoSupported = !isHigh10 || codecCapabilities.h264High10Supported === true;
+        const codecSupported = !videoCodec || nativeVideoCodecSet.size === 0 || nativeVideoCodecSet.has(videoCodec);
+        const nativeVideoSupported = codecSupported && (!isHigh10 || codecCapabilities.h264High10Supported === true);
 
         const defaultSubtitleStreamIndex = mediaSource
             ? (mediaSource.DefaultSubtitleStreamIndex ?? -1) : -1;
@@ -211,6 +216,7 @@
         return {
             itemId: itemId,
             mediaSourceId: mediaSource ? mediaSource.Id : '',
+            sourcePath: mediaSource?.Path || '',
             playSessionId: data.PlaySessionId || '',
             nativeVideoSupported: nativeVideoSupported,
             audioStreamIndices: audioStreamIndices,
@@ -239,15 +245,40 @@
             || contexts[0] || null;
     }
 
+    function stripUrlHash(rawUrl) {
+        if (!rawUrl) return '';
+        try {
+            const parsed = new URL(rawUrl, document.baseURI);
+            parsed.hash = '';
+            return parsed.href;
+        } catch (_) {
+            return String(rawUrl).split('#')[0];
+        }
+    }
+
     function contextForSource(src) {
         if (src.startsWith('blob:')) return currentPlaybackContext;
         try {
             const url = new URL(src, document.baseURI);
             const itemId = url.pathname.match(/\/videos\/([^/]+)/i)?.[1];
-            if (!itemId) return null;
-            const sourceId = url.searchParams.get('MediaSourceId') || url.searchParams.get('mediaSourceId');
-            if (sourceId) return playbackContexts.get(normalizeId(itemId) + ':' + normalizeId(sourceId)) || null;
-            return normalizeId(currentPlaybackContext?.itemId) === normalizeId(itemId) ? currentPlaybackContext : null;
+            if (itemId) {
+                const sourceId = url.searchParams.get('MediaSourceId') || url.searchParams.get('mediaSourceId');
+                if (sourceId) return playbackContexts.get(normalizeId(itemId) + ':' + normalizeId(sourceId)) || null;
+                return normalizeId(currentPlaybackContext?.itemId) === normalizeId(itemId) ? currentPlaybackContext : null;
+            }
+            const normalizedSrc = stripUrlHash(src);
+            if (currentPlaybackContext?.sourcePath &&
+                /^https?:\/\//i.test(currentPlaybackContext.sourcePath) &&
+                stripUrlHash(currentPlaybackContext.sourcePath) === normalizedSrc) {
+                return currentPlaybackContext;
+            }
+            for (const context of playbackContexts.values()) {
+                if (context.sourcePath && /^https?:\/\//i.test(context.sourcePath) &&
+                    stripUrlHash(context.sourcePath) === normalizedSrc) {
+                    return context;
+                }
+            }
+            return null;
         } catch (_) { return null; }
     }
 
@@ -290,22 +321,40 @@
                 return JSON.stringify({ ...request, EnableDirectPlay: false, EnableDirectStream: false,
                     AllowVideoStreamCopy: false, AllowAudioStreamCopy: false });
             }
-            if (webPlaybackRequired || !bridge.isEnabled() || !codecCapabilities.h264High10Supported ||
-                normalizeId(itemId) !== normalizeId(playbackItem?.Id)) return body;
-            // The browser profile rejects High 10 and MKV. Advertise the native
-            // decoder before negotiation so the server returns the original file.
-            const streams = playbackItem?.MediaStreams || playbackItem?.MediaSources?.flatMap(source => source.MediaStreams || []) || [];
-            if (!streams.some(stream => stream.Type === 'Video' && isHigh10Stream(stream))) return body;
+            if (webPlaybackRequired || !bridge.isEnabled()) return body;
             const profile = request.DeviceProfile;
-            if (!profile) return body;
-            profile.DirectPlayProfiles = [...(profile.DirectPlayProfiles || []), ...(codecCapabilities.h264DirectPlayProfiles || [])];
+            const nativeDirectPlayProfiles = codecCapabilities.nativeDirectPlayProfiles;
+            if (!profile || !Array.isArray(nativeDirectPlayProfiles) || nativeDirectPlayProfiles.length === 0) return body;
+            // Advertise native ExoPlayer/FFmpeg video decoders and containers before
+            // negotiation so the server serves the original file for local decoding.
+            profile.DirectPlayProfiles = [...(profile.DirectPlayProfiles || []), ...nativeDirectPlayProfiles];
+            const filteredCodecProfiles = [];
             for (const codecProfile of profile.CodecProfiles || []) {
-                if (codecProfile.Type !== 'Video' || !codecProfile.Codec?.split(',').includes('h264')) continue;
-                for (const condition of codecProfile.Conditions || []) {
-                    if (condition.Property === 'VideoProfile' && condition.Condition === 'EqualsAny' &&
-                        !condition.Value.toLowerCase().split('|').includes('high 10')) condition.Value += '|high 10';
+                if (codecProfile.Type !== 'Video' || typeof codecProfile.Codec !== 'string') {
+                    filteredCodecProfiles.push(codecProfile);
+                    continue;
+                }
+                const remainingCodecs = codecProfile.Codec
+                    .split(',')
+                    .map(c => c.trim())
+                    .filter(c => c && !nativeVideoCodecSet.has(c.toLowerCase()));
+                if (remainingCodecs.length > 0) {
+                    filteredCodecProfiles.push({ ...codecProfile, Codec: remainingCodecs.join(',') });
                 }
             }
+            profile.CodecProfiles = [
+                ...filteredCodecProfiles,
+                ...(codecCapabilities.nativeVideoCodecProfiles || []),
+            ];
+            const nativeEmbeddedSubtitles = new Set(['pgssub', 'dvbsub']);
+            const filteredSubtitleProfiles = (profile.SubtitleProfiles || []).filter(
+                sub => !nativeEmbeddedSubtitles.has(String(sub?.Format || '').toLowerCase()),
+            );
+            profile.SubtitleProfiles = [
+                ...filteredSubtitleProfiles,
+                { Format: 'pgssub', Method: 'Embed' },
+                { Format: 'dvbsub', Method: 'Embed' },
+            ];
             return JSON.stringify(request);
         } catch (_) {
             return body;
@@ -553,13 +602,15 @@
      */
     const NATIVE_SUBTITLE_CODECS = [
         'application/x-subrip',   // SubRip (.srt)
+        'application/pgs',        // PGS (.sup / pgssub)
+        'application/dvbsubs',    // DVB subtitles (dvbsub)
     ];
 
     /**
      * Jellyfin server-side codec names that correspond to NATIVE_SUBTITLE_CODECS.
      * Used to match PlaybackInfo stream data with ExoPlayer MIME types.
      */
-    const NATIVE_SUBTITLE_SERVER_CODECS = ['srt', 'subrip', 'mov_text', 'tx3g', 'text'];
+    const NATIVE_SUBTITLE_SERVER_CODECS = ['srt', 'subrip', 'mov_text', 'tx3g', 'text', 'pgssub', 'pgs', 'dvbsub'];
 
     /**
      * Auto-enable ExoPlayer's subtitle track if the user's selected subtitle
@@ -2227,6 +2278,8 @@
         const label = (en, zh, hant = zh) => chinese ? (traditional ? hant : zh) : en;
         const id = 'org.jellyfin.android.exoplayer';
         const performanceId = 'org.jellyfin.android.exoplayer.output';
+        const sourceUrlLabel = label('Source URL', '实际 URL', '實際 URL');
+        let longPress = null;
         let performancePublished = null;
         let lastWarning = -Infinity;
         let syncFrame = null;
@@ -2294,6 +2347,45 @@
                 overflow-wrap: anywhere;
             }
             .videoProxyPlaybackInfo .playerStats-stat-label { flex-shrink: 0; }
+            .videoProxyPlayerStats .videoProxyUrlValue {
+                overflow: hidden;
+                white-space: nowrap;
+                overflow-wrap: normal;
+                word-break: normal;
+                user-select: none;
+                -webkit-user-select: none;
+                -webkit-touch-callout: none;
+                cursor: pointer;
+            }
+            .videoProxyPlayerStats .videoProxyUrlTrack {
+                display: inline-flex;
+                align-items: center;
+                white-space: nowrap;
+                will-change: transform;
+            }
+            .videoProxyPlayerStats .videoProxyUrlText {
+                display: inline-block;
+                white-space: nowrap;
+            }
+            .videoProxyPlayerStats .videoProxyUrlClone {
+                display: none;
+            }
+            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlText {
+                padding-inline-end: 3em;
+            }
+            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlClone {
+                display: inline-block;
+            }
+            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlTrack {
+                animation: videoProxyUrlScroll var(--vp-marquee-duration, 12s) linear infinite;
+            }
+            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlPaused .videoProxyUrlTrack {
+                animation-play-state: paused;
+            }
+            @keyframes videoProxyUrlScroll {
+                0%, 15% { transform: translateX(0); }
+                100% { transform: translateX(-50%); }
+            }
             .playerStats .videoProxyBrowserStat { display: none !important; }
             @media (orientation: landscape) {
                 .videoProxyPlayerStats {
@@ -2464,6 +2556,98 @@
             return parts.map(value => String(value).padStart(2, '0')).join(':');
         }
 
+        function updateUrlElement(element, url) {
+            if (!element || !url) return;
+            element.classList.add('videoProxyUrlValue');
+            element.dataset.copyValue = url;
+            let track = element.querySelector('.videoProxyUrlTrack');
+            if (!track || element.dataset.vpUrl !== url) {
+                element.dataset.vpUrl = url;
+                track = document.createElement('span');
+                track.className = 'videoProxyUrlTrack';
+                const primary = document.createElement('span');
+                primary.className = 'videoProxyUrlText';
+                primary.textContent = url;
+                const clone = document.createElement('span');
+                clone.className = 'videoProxyUrlText videoProxyUrlClone';
+                clone.setAttribute('aria-hidden', 'true');
+                clone.textContent = url;
+                track.append(primary, clone);
+                element.replaceChildren(track);
+            }
+            const containerWidth = element.clientWidth;
+            if (containerWidth <= 0) return;
+            const primary = track.firstElementChild;
+            if (!primary) return;
+            const wasMarquee = element.classList.contains('videoProxyUrlMarquee');
+            const textWidth = wasMarquee ? primary.scrollWidth : primary.getBoundingClientRect().width;
+            const overflow = textWidth > containerWidth + 1;
+            if (overflow) {
+                if (!wasMarquee) element.classList.add('videoProxyUrlMarquee');
+                const travelWidth = primary.offsetWidth || textWidth;
+                const duration = Math.max(6, (travelWidth / 45) / 0.85);
+                const current = parseFloat(element.style.getPropertyValue('--vp-marquee-duration')) || 0;
+                if (Math.abs(duration - current) > 0.2) {
+                    element.style.setProperty('--vp-marquee-duration', `${duration.toFixed(2)}s`);
+                }
+            } else if (wasMarquee) {
+                element.classList.remove('videoProxyUrlMarquee');
+                element.style.removeProperty('--vp-marquee-duration');
+            }
+        }
+
+        function enhanceUrlRow(root, url) {
+            if (!root || !url) return;
+            for (const rowEl of root.querySelectorAll('.playerStats-stat')) {
+                const labelEl = rowEl.querySelector('.playerStats-stat-label');
+                if (labelEl?.textContent?.trim() !== sourceUrlLabel) continue;
+                const valueEl = rowEl.querySelector('.playerStats-stat-value');
+                if (valueEl) updateUrlElement(valueEl, url);
+            }
+        }
+
+        function cancelLongPress() {
+            if (!longPress) return;
+            clearTimeout(longPress.timer);
+            longPress.element.classList.remove('videoProxyUrlPaused');
+            longPress = null;
+        }
+
+        function copyValue(text) {
+            if (!text) return;
+            if (typeof bridge.copyText === 'function') {
+                bridge.copyText(text);
+                return;
+            }
+            navigator.clipboard?.writeText?.(text).catch(() => {});
+        }
+
+        function onUrlPointerDown(event) {
+            const target = event.target?.closest?.('.videoProxyUrlValue');
+            if (!target || event.button > 0) return;
+            cancelLongPress();
+            const text = target.dataset.copyValue || target.dataset.vpUrl || '';
+            if (!text) return;
+            target.classList.add('videoProxyUrlPaused');
+            const timer = setTimeout(() => {
+                const copied = longPress?.text;
+                cancelLongPress();
+                if (copied) copyValue(copied);
+            }, 500);
+            longPress = { element: target, text, x: event.clientX, y: event.clientY, timer };
+        }
+
+        function onUrlPointerMove(event) {
+            if (!longPress) return;
+            if (Math.hypot(event.clientX - longPress.x, event.clientY - longPress.y) > 10) {
+                cancelLongPress();
+            }
+        }
+
+        function onUrlContextMenu(event) {
+            if (event.target?.closest?.('.videoProxyUrlValue')) event.preventDefault();
+        }
+
         function row(parent, name, value, header = false) {
             const item = document.createElement('div');
             item.className = 'playerStats-stat' + (header ? ' playerStats-stat-header' : '');
@@ -2512,6 +2696,7 @@
             const makeRow = (label, value) => ({ label, value: String(value ?? '') });
             return [
                 makeRow(label('State', '状态', '狀態'), info.playbackState),
+                ...(info.sourceUrl ? [makeRow(sourceUrlLabel, info.sourceUrl)] : []),
                 makeRow(label('Video decoder', '视频解码器', '視訊解碼器'), info.videoDecoderName),
                 makeRow(label('Hardware decoding', '硬件解码', '硬體解碼'),
                     info.isHardwareDecoding == null ? label('Unknown', '未知')
@@ -2593,21 +2778,51 @@
                 if (integration.setPlaybackInfoSection?.(batch.scope, id, {
                     name: 'ExoPlayer',
                     stats: playbackRows(info)
-                })) published = batch;
+                })) {
+                    published = batch;
+                    if (info.sourceUrl) requestAnimationFrame(() => enhanceUrlRow(panel, info.sourceUrl));
+                }
                 publishPerformance(batch, info.performance);
                 return;
             }
 
             applySafeArea(data);
-            const fragment = document.createDocumentFragment();
             const infos = data.players.filter(info => info.isProxying && proxiedVideos.get(info.videoId)?.isProxied);
+            if (!section) return;
+            const entries = [];
             for (const info of infos) {
-                row(fragment, 'ExoPlayer', infos.length > 1 ? info.videoId : '', true);
+                entries.push({ label: 'ExoPlayer', value: infos.length > 1 ? info.videoId : '', header: true });
                 for (const stat of playbackRows(info)) {
-                    row(fragment, stat.label, stat.value);
+                    entries.push({ label: stat.label, value: stat.value, header: false });
                 }
             }
-            section?.replaceChildren(fragment);
+            const existing = section.children;
+            if (existing.length === entries.length) {
+                entries.forEach((entry, index) => {
+                    const rowEl = existing[index];
+                    const labelEl = rowEl.querySelector('.playerStats-stat-label');
+                    const valueEl = rowEl.querySelector('.playerStats-stat-value');
+                    if (labelEl && labelEl.textContent !== entry.label) labelEl.textContent = entry.label;
+                    if (!valueEl) return;
+                    if (!entry.header && entry.label === sourceUrlLabel) {
+                        updateUrlElement(valueEl, entry.value);
+                    } else if (valueEl.textContent !== entry.value) {
+                        valueEl.textContent = entry.value;
+                    }
+                });
+            } else {
+                const fragment = document.createDocumentFragment();
+                for (const entry of entries) {
+                    row(fragment, entry.label, entry.value, entry.header);
+                }
+                section.replaceChildren(fragment);
+                entries.forEach((entry, index) => {
+                    if (!entry.header && entry.label === sourceUrlLabel) {
+                        const valueEl = section.children[index]?.querySelector('.playerStats-stat-value');
+                        if (valueEl) updateUrlElement(valueEl, entry.value);
+                    }
+                });
+            }
         }
 
         window.VideoProxyCallback.onPlaybackInfo = data => {
@@ -2664,6 +2879,11 @@
         function attachListeners() {
             document.addEventListener('videoproxychange', scheduleSync);
             document.addEventListener('visibilitychange', visibilityChanged);
+            document.addEventListener('pointerdown', onUrlPointerDown, true);
+            document.addEventListener('pointermove', onUrlPointerMove, true);
+            document.addEventListener('pointerup', cancelLongPress, true);
+            document.addEventListener('pointercancel', cancelLongPress, true);
+            document.addEventListener('contextmenu', onUrlContextMenu, true);
             resetEvents.forEach(event => document.addEventListener(event, playbackInterrupted, true));
             window.addEventListener('jellyfin-player-integration-ready', connect);
         }
@@ -2675,8 +2895,14 @@
         });
         window.addEventListener('pagehide', () => {
             suspended = true;
+            cancelLongPress();
             document.removeEventListener('videoproxychange', scheduleSync);
             document.removeEventListener('visibilitychange', visibilityChanged);
+            document.removeEventListener('pointerdown', onUrlPointerDown, true);
+            document.removeEventListener('pointermove', onUrlPointerMove, true);
+            document.removeEventListener('pointerup', cancelLongPress, true);
+            document.removeEventListener('pointercancel', cancelLongPress, true);
+            document.removeEventListener('contextmenu', onUrlContextMenu, true);
             resetEvents.forEach(event => document.removeEventListener(event, playbackInterrupted, true));
             window.removeEventListener('jellyfin-player-integration-ready', connect);
             if (syncFrame !== null) cancelAnimationFrame(syncFrame);

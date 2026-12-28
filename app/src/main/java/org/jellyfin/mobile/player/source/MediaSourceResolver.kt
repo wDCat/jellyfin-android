@@ -64,8 +64,11 @@ class MediaSourceResolver(private val apiClient: ApiClient) {
 
             playSessionId = response.playSessionId ?: return Result.failure(PlayerException.UnsupportedContent())
 
+            val requestedSourceId = mediaSourceId?.replace("-", "")
             response.mediaSources.let { sources ->
-                sources.find { source -> source.id?.toUUIDOrNull() == itemId } ?: sources.firstOrNull()
+                requestedSourceId?.let { id ->
+                    sources.find { source -> source.id?.replace("-", "").equals(id, ignoreCase = true) }
+                } ?: sources.find { source -> source.id?.toUUIDOrNull() == itemId } ?: sources.firstOrNull()
             } ?: return Result.failure(PlayerException.UnsupportedContent())
         } catch (e: ApiClientException) {
             Timber.e(e, "Failed to load media source $itemId")

@@ -10,10 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 
-/** Statistics exposed to the web playback info panel, without authenticated source URLs. */
+/** Statistics exposed to the web playback info panel, including the active source URL. */
 fun VideoProxyDebugInfo.toPlaybackInfoJson(): JSONObject = JSONObject().apply {
     put("videoId", videoId)
     put("isProxying", isProxying)
+    put("sourceUrl", sourceUrl)
     put("playbackState", playbackState)
     put("videoDecoderName", videoDecoderName)
     put("audioDecoderName", audioDecoderName)

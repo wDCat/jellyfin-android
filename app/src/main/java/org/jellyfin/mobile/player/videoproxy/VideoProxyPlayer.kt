@@ -21,11 +21,13 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.SubtitleView
+import org.jellyfin.mobile.player.GlYuvFfmpegRenderer
 import org.jellyfin.mobile.player.VideoRenderersFactory
 import org.jellyfin.mobile.utils.applyDefaultAudioAttributes
 import timber.log.Timber
@@ -143,7 +145,16 @@ class VideoProxyPlayer(
     private class EnhancementSample {
         @Volatile var npu: JSONObject? = null
     }
+    private class EnhancementConfig(
+        val plan: String,
+        val useNpu: Boolean,
+        val ignoreNpuBudget: Boolean,
+        val status: (String, String?, Int, JSONObject?) -> Unit,
+    )
+
     @Volatile private var enhancementSample = EnhancementSample()
+    private var lastEnhancement: EnhancementConfig? = null
+    private var fallbackToSoftware = false
     private val downloadSpeedMeter = VideoProxyDownloadSpeedMeter(DefaultBandwidthMeter.getSingletonInstance(context))
     private var surfaceView: SurfaceView? = null
     private var subtitleView: SubtitleView? = null
@@ -181,14 +192,32 @@ class VideoProxyPlayer(
 
         Timber.d("Initializing VideoProxyPlayer for $videoId")
 
+        player = buildPlayer(useSoftwareFallback = fallbackToSoftware)
+        surfaceView?.let { player?.setVideoSurfaceView(it) }
+        updateKeepScreenOn()
+    }
+
+    private fun buildPlayer(useSoftwareFallback: Boolean): ExoPlayer {
+        val useHardware = preferHardwareDecoding && !useSoftwareFallback
         val renderersFactory = VideoRenderersFactory(
             context,
             volumeProcessor,
             performance.frameProcessingTiming,
-            decorateFfmpeg = { renderer, firstFrame -> OverlayTrial.ffmpeg(context, renderer, firstFrame) },
+            decorateFfmpeg = { renderer, firstFrame ->
+                if (OverlayTrial.available) {
+                    OverlayTrial.ffmpeg(context, renderer, firstFrame)
+                } else {
+                    GlYuvFfmpegRenderer(renderer, firstFrame)
+                }
+            },
         ).apply {
             setEnableDecoderFallback(true)
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            val rendererMode = if (useHardware) {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            } else {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            }
+            setExtensionRendererMode(rendererMode)
             setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                 val decoderInfoList = MediaCodecSelector.DEFAULT.getDecoderInfos(
                     mimeType,
@@ -199,7 +228,7 @@ class VideoProxyPlayer(
                 if (!MimeTypes.isVideo(mimeType)) {
                     return@setMediaCodecSelector decoderInfoList
                 }
-                if (preferHardwareDecoding) {
+                if (useHardware) {
                     // Prefer hardware decoders, but allow fallback
                     val hwDecoders = decoderInfoList.filter(MediaCodecInfo::hardwareAccelerated)
                     if (hwDecoders.isNotEmpty()) hwDecoders else decoderInfoList
@@ -211,7 +240,7 @@ class VideoProxyPlayer(
             }
         }
 
-        player = ExoPlayer.Builder(context, renderersFactory).apply {
+        return ExoPlayer.Builder(context, renderersFactory).apply {
             setMediaSourceFactory(mediaSourceFactory)
             setBandwidthMeter(downloadSpeedMeter)
             setUsePlatformDiagnostics(false)
@@ -283,9 +312,6 @@ class VideoProxyPlayer(
                 }
             })
         }
-
-        surfaceView?.let { player?.setVideoSurfaceView(it) }
-        updateKeepScreenOn()
     }
 
     /**
@@ -553,7 +579,7 @@ class VideoProxyPlayer(
             videoId = videoId,
             hasExoPlayer = true,
             isProxying = currentSourceUrl.isNotEmpty(),
-            sourceUrl = currentSourceUrl,
+            sourceUrl = downloadSpeedMeter.getActiveUrl().ifEmpty { currentSourceUrl },
             playbackState = playbackStateStr,
             videoDecoderName = videoDecoderName,
             audioDecoderName = audioDecoderName,
@@ -592,6 +618,7 @@ class VideoProxyPlayer(
     fun setEnhancement(
         plan: String, useNpu: Boolean, ignoreNpuBudget: Boolean, status: (String, String?, Int, JSONObject?) -> Unit,
     ) {
+        lastEnhancement = if (plan.isEmpty()) null else EnhancementConfig(plan, useNpu, ignoreNpuBudget, status)
         val sample = EnhancementSample()
         enhancementSample = sample
         player?.let {
@@ -619,6 +646,7 @@ class VideoProxyPlayer(
         Timber.d("Releasing VideoProxyPlayer for $videoId")
         
         isReleased = true
+        lastEnhancement = null
         performance.decoderChanged()
         updateKeepScreenOn()
         player?.run {
@@ -746,6 +774,11 @@ class VideoProxyPlayer(
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        if (shouldRetryWithSoftwareDecoding(error)) {
+            Timber.w(error, "Video decoder failed for $videoId, retrying with FFmpeg/software decoding")
+            retryWithSoftwareDecoding()
+            return
+        }
         Timber.e(error, "Player error for $videoId")
         val errorCode = when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -755,6 +788,67 @@ class VideoProxyPlayer(
             else -> 3 // MEDIA_ERR_DECODE
         }
         callback.onError(videoId, errorCode, error.message ?: "Unknown error")
+    }
+
+    private fun shouldRetryWithSoftwareDecoding(error: PlaybackException): Boolean {
+        if (!preferHardwareDecoding || fallbackToSoftware || currentSourceUrl.isEmpty()) return false
+        return isRetryableDecodeError(error)
+    }
+
+    private fun isRetryableDecodeError(error: PlaybackException): Boolean {
+        if (error.cause is MediaCodecDecoderException) return true
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            -> true
+            else -> false
+        }
+    }
+
+    private fun retryWithSoftwareDecoding() {
+        if (isReleased) return
+        fallbackToSoftware = true
+        val oldPlayer = player
+        val resumePositionMs = oldPlayer?.currentPosition?.takeIf { it > 0 }
+            ?: _currentState.currentTimeMs.coerceAtLeast(0L)
+        val playWhenReady = oldPlayer?.playWhenReady ?: !_currentState.paused
+        val volume = oldPlayer?.volume ?: 1f
+        val playbackParameters = oldPlayer?.playbackParameters
+        val savedTrackSelectionParams = oldPlayer?.trackSelectionParameters
+
+        oldPlayer?.run {
+            removeListener(this@VideoProxyPlayer)
+            release()
+        }
+        player = null
+        audioTrackGroups = emptyList()
+        subtitleTrackGroups = emptyList()
+        reportedVideoSize = VideoSize.UNKNOWN
+        videoDecoderName = "N/A"
+        audioDecoderName = "N/A"
+        performance.decoderChanged()
+        isSeeking = false
+        postSeekSkipCount = 0
+
+        val newPlayer = buildPlayer(useSoftwareFallback = true)
+        player = newPlayer
+        surfaceView?.let { newPlayer.setVideoSurfaceView(it) }
+        savedTrackSelectionParams?.let { newPlayer.trackSelectionParameters = it }
+        newPlayer.volume = volume
+        playbackParameters?.let { newPlayer.playbackParameters = it }
+        lastEnhancement?.let { config ->
+            setEnhancement(config.plan, config.useNpu, config.ignoreNpuBudget, config.status)
+        }
+
+        val mediaItem = MediaItem.Builder().setUri(Uri.parse(currentSourceUrl))
+        OverlayTrial.configureItem(context, mediaItem)
+        newPlayer.setMediaItem(mediaItem.build(), resumePositionMs)
+        newPlayer.playWhenReady = playWhenReady
+        newPlayer.prepare()
+        updateKeepScreenOn()
     }
 
     override fun onTracksChanged(tracks: Tracks) {

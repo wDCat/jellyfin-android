@@ -1,6 +1,8 @@
 package org.jellyfin.mobile.player.videoproxy
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
@@ -13,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.CaptionStyleCompat
@@ -24,6 +27,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.source.MediaSourceResolver
@@ -31,6 +35,7 @@ import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.videosApi
+import org.jellyfin.sdk.model.api.MediaProtocol
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -160,6 +165,7 @@ class VideoOverlayManager(
         if (released) return
         when (event) {
             VideoProxyEvent.ShowVolumeControl -> showVolumeControl()
+            is VideoProxyEvent.CopyText -> copyToClipboard(event.text)
             is VideoProxyEvent.SetEnhancement -> {
                 if (event.plan.isEmpty()) enhancementRequests.remove(event.videoId)
                 else if (event.videoId in players.keys) enhancementRequests[event.videoId] = event
@@ -374,7 +380,13 @@ class VideoOverlayManager(
             // A newer source, destroyed element or released view invalidates this result.
             if (!isActive || released || players[videoId] !== player) return@launch
             result.onSuccess { source ->
-                val url = apiClient.videosApi.getVideoStreamUrl(
+                val directHttpPath = source.sourceInfo.path?.takeIf { path ->
+                    source.sourceInfo.protocol == MediaProtocol.HTTP &&
+                        source.sourceInfo.supportsDirectPlay &&
+                        path.isNotBlank() &&
+                        source.sourceInfo.requiredHttpHeaders.isNullOrEmpty()
+                }
+                val url = directHttpPath ?: apiClient.videosApi.getVideoStreamUrl(
                     itemId = source.itemId,
                     static = true,
                     mediaSourceId = source.id,
@@ -424,6 +436,12 @@ class VideoOverlayManager(
         volumeDialog = showVideoProxyVolumeDialog(context, appPreferences) { volume ->
             players.values.forEach { it.setIndependentVolume(volume) }
         }
+    }
+
+    private fun copyToClipboard(text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("ExoPlayer URL", text))
+        Toast.makeText(context, R.string.playback_info_url_copied, Toast.LENGTH_SHORT).show()
     }
 
     private fun setVideoVolume(videoId: String, volume: Float) {

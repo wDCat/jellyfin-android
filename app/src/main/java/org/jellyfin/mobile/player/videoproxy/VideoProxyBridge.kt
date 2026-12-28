@@ -17,6 +17,9 @@ class VideoProxyBridge(
     private val appPreferences: AppPreferences,
     private val videoProxyEventChannel: Channel<VideoProxyEvent>,
 ) {
+    private companion object {
+        const val MAX_COPY_TEXT_LENGTH = 16384
+    }
     /**
      * Check if video proxy mode is enabled.
      */
@@ -35,6 +38,13 @@ class VideoProxyBridge(
     @JavascriptInterface
     fun showVolumeControl() {
         videoProxyEventChannel.trySend(VideoProxyEvent.ShowVolumeControl)
+    }
+
+    @JavascriptInterface
+    fun copyText(text: String) {
+        if (text.isNotEmpty() && text.length <= MAX_COPY_TEXT_LENGTH) {
+            videoProxyEventChannel.trySend(VideoProxyEvent.CopyText(text))
+        }
     }
 
     /**
@@ -293,6 +303,7 @@ data class VideoBounds(
  */
 sealed class VideoProxyEvent {
     data object ShowVolumeControl : VideoProxyEvent()
+    data class CopyText(val text: String) : VideoProxyEvent()
     data class SetEnhancement(val videoId: String, val revision: Int, val plan: String) : VideoProxyEvent()
     data class VideoCreated(val videoId: String) : VideoProxyEvent()
     data class VideoDestroyed(val videoId: String) : VideoProxyEvent()

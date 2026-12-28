@@ -4,6 +4,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import androidx.media3.common.MimeTypes
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -33,6 +34,11 @@ class DeviceProfileBuilder(
     private val supportedVideoCodecs: Array<Array<String>>
     private val supportedAudioCodecs: Array<Array<String>>
     private val videoCodecsProfiles: Map<String, Set<String>>
+    private val mediaCodecVideoCodecs: Set<String>
+    private val hasDolbyVisionDecoder: Boolean
+    private val ffmpegVideoCodecs: Set<String> by lazy {
+        FFMPEG_VIDEO_CODECS.filterValues(FfmpegLibrary::supportsFormat).keys
+    }
     private val maxAvcRawLevel: Int
 
     private val transcodingProfiles: List<TranscodingProfile>
@@ -46,11 +52,15 @@ class DeviceProfileBuilder(
         val videoCodecs: MutableMap<String, DeviceCodec.Video> = HashMap()
         val audioCodecs: MutableMap<String, DeviceCodec.Audio> = HashMap()
         var maxAvcLevel = 0
+        var dolbyVisionSupported = false
         val androidCodecs = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         for (codecInfo in androidCodecs.codecInfos) {
             if (codecInfo.isEncoder) continue
 
             for (mimeType in codecInfo.supportedTypes) {
+                if (mimeType == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
+                    dolbyVisionSupported = true
+                }
                 val capabilities = codecInfo.getCapabilitiesForType(mimeType)
 
                 if (mimeType == MediaFormat.MIMETYPE_VIDEO_AVC) {
@@ -80,6 +90,8 @@ class DeviceProfileBuilder(
             }
         }
         maxAvcRawLevel = maxAvcLevel
+        mediaCodecVideoCodecs = videoCodecs.keys.toSet()
+        hasDolbyVisionDecoder = dolbyVisionSupported
 
         // Build map of supported codecs from device support and hardcoded data
         supportedVideoCodecs = Array(AVAILABLE_VIDEO_CODECS.size) { i ->
@@ -236,19 +248,59 @@ class DeviceProfileBuilder(
     )
 
     fun getWebCodecCapabilitiesJson(): String = buildJsonObject {
+        val nativeVideoCodecs = (mediaCodecVideoCodecs + ffmpegVideoCodecs).sorted()
         put("h264MaxLevel", CodecHelpers.getVideoLevel("h264", maxAvcRawLevel)?.toString() ?: DEFAULT_H264_MAX_LEVEL)
         put(
             "h264High10Supported",
-            videoCodecsProfiles["h264"]?.contains("high 10") == true || FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H264),
+            "h264" in ffmpegVideoCodecs || videoCodecsProfiles["h264"]?.contains("high 10") == true,
         )
-        putJsonArray("h264DirectPlayProfiles") {
+        putJsonArray("nativeVideoCodecs") {
+            nativeVideoCodecs.forEach(::add)
+        }
+        putJsonArray("nativeDirectPlayProfiles") {
             for (i in SUPPORTED_CONTAINER_FORMATS.indices) {
-                if ("h264" !in AVAILABLE_VIDEO_CODECS[i]) continue
+                val containerVideoCodecs = AVAILABLE_VIDEO_CODECS[i].filter { it in nativeVideoCodecs }
+                if (containerVideoCodecs.isEmpty()) continue
                 addJsonObject {
                     put("Type", "Video")
                     put("Container", SUPPORTED_CONTAINER_FORMATS[i])
-                    put("VideoCodec", "h264")
+                    put("VideoCodec", containerVideoCodecs.joinToString(","))
                     put("AudioCodec", supportedAudioCodecs[i].joinToString(","))
+                }
+            }
+        }
+        putJsonArray("nativeVideoCodecProfiles") {
+            for (codec in nativeVideoCodecs) {
+                when {
+                    codec == "hevc" && codec in ffmpegVideoCodecs && !hasDolbyVisionDecoder -> addJsonObject {
+                        put("Type", "Video")
+                        put("Codec", "hevc")
+                        putJsonArray("Conditions") {
+                            addJsonObject {
+                                put("Condition", "NotEquals")
+                                put("Property", "VideoRangeType")
+                                put("Value", "DOVI")
+                                put("IsRequired", false)
+                            }
+                        }
+                    }
+                    codec !in ffmpegVideoCodecs -> {
+                        val profilesSet = videoCodecsProfiles[codec]
+                        if (!profilesSet.isNullOrEmpty()) {
+                            addJsonObject {
+                                put("Type", "Video")
+                                put("Codec", codec)
+                                putJsonArray("Conditions") {
+                                    addJsonObject {
+                                        put("Condition", "EqualsAny")
+                                        put("Property", "VideoProfile")
+                                        put("Value", profilesSet.joinToString("|"))
+                                        put("IsRequired", false)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -318,7 +370,7 @@ class DeviceProfileBuilder(
          */
         private val AVAILABLE_AUDIO_CODECS = arrayOf(
             // mp4
-            arrayOf("mp1", "mp2", "mp3", "aac", "alac", "ac3", "opus"),
+            arrayOf("mp1", "mp2", "mp3", "aac", "alac", "ac3", "eac3", "flac", "opus"),
             // fmp4
             arrayOf("mp3", "aac", "ac3", "eac3"),
             // webm
@@ -347,6 +399,15 @@ class DeviceProfileBuilder(
          * List of audio codecs that will be added to the device profile regardless of [MediaCodecList] advertising them.
          * This is especially useful for codecs supported by decoders integrated to ExoPlayer or added through an extension.
          */
+        private val FFMPEG_VIDEO_CODECS = mapOf(
+            "mpeg1video" to MimeTypes.VIDEO_MPEG,
+            "mpeg2video" to MimeTypes.VIDEO_MPEG2,
+            "h264" to MimeTypes.VIDEO_H264,
+            "hevc" to MimeTypes.VIDEO_H265,
+            "vp8" to MimeTypes.VIDEO_VP8,
+            "vp9" to MimeTypes.VIDEO_VP9,
+        )
+
         private val FORCED_AUDIO_CODECS = arrayOf(*PCM_CODECS, "alac", "aac", "ac3", "eac3", "dts", "mlp", "truehd")
 
         private val EXO_EMBEDDED_SUBTITLES = arrayOf("dvbsub", "pgssub", "srt", "subrip", "ttml")
