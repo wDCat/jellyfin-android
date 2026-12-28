@@ -2035,7 +2035,10 @@
                 }
             }
             proxyState._error = Object.freeze({ code: errorCode, message: errorMessage });
-            proxyState.settlePlayPromises(new DOMException(errorMessage, 'NotSupportedError'));
+            proxyState.settlePlayPromises(new DOMException(
+                errorMessage,
+                errorCode === 2 ? 'AbortError' : 'NotSupportedError',
+            ));
             proxyState._playing = false;
             proxyState._seeking = false;
             proxyState.syncClock();
