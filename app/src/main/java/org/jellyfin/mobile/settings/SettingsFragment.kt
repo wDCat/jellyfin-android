@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.text.format.Formatter
 import android.util.Size
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -28,7 +29,9 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewFeature
 import com.google.android.material.color.MaterialColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.mobile.BuildConfig
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
@@ -46,6 +49,8 @@ import org.jellyfin.mobile.settings.SettingsList.Option
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.extensions.addFragment
 import org.jellyfin.mobile.utils.isPackageInstalled
+import org.jellyfin.mobile.utils.toast
+import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.koin.android.ext.android.inject
 import com.google.android.material.R as MaterialR
@@ -54,9 +59,11 @@ class SettingsFragment : Fragment() {
     private val appPreferences: AppPreferences by inject()
     private val socks5Proxy: Socks5Proxy by inject()
     private val storageManager: StorageManager by inject()
+    private val webViewImageCache: WebViewImageCache by inject()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
     private var settingsList: SettingsList? = null
     private var storageLocationName: CharSequence? = null
+    private var imageCacheSizeBytes: Long? = null
     private val socks5PreferenceKeys = setOf(
         Constants.PREF_SOCKS5_PROXY_ENABLED,
         Constants.PREF_SOCKS5_PROXY_HOST,
@@ -107,11 +114,13 @@ class SettingsFragment : Fragment() {
         checkNotNull(settingsList).buildSettings()
         appPreferences.registerListener(socks5PreferenceListener)
         refreshStorageLocation()
+        refreshImageCacheSize()
     }
 
     override fun onResume() {
         super.onResume()
         refreshStorageLocation()
+        refreshImageCacheSize()
     }
 
     override fun onDestroyView() {
@@ -124,6 +133,15 @@ class SettingsFragment : Fragment() {
     private fun refreshStorageLocation() {
         storageLocationName = storageManager.getStorageLocation()?.name
         settingsList?.refresh()
+    }
+
+    private fun refreshImageCacheSize() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            imageCacheSizeBytes = withContext(Dispatchers.IO) {
+                webViewImageCache.getCacheSizeBytes()
+            }
+            settingsList?.refresh()
+        }
     }
 
     private fun SettingsList.buildSettings() {
@@ -187,6 +205,7 @@ class SettingsFragment : Fragment() {
             },
             enabled = { proxyOverrideSupported },
         )
+        addImageCacheSettings()
 
         section(R.string.pref_category_interface)
         toggle(
@@ -263,6 +282,51 @@ class SettingsFragment : Fragment() {
                 default = true,
             )
         }
+    }
+
+    @Suppress("MagicNumber")
+    private fun SettingsList.addImageCacheSettings() {
+        choice(
+            R.string.pref_webview_image_cache_max_size_title,
+            options = listOf(
+                Option(
+                    AppPreferences.WEBVIEW_IMAGE_CACHE_DISABLED_MB,
+                    R.string.webview_image_cache_disabled,
+                    R.string.webview_image_cache_disabled_summary,
+                ),
+                Option(128, R.string.webview_image_cache_128mb),
+                Option(256, R.string.webview_image_cache_256mb),
+                Option(512, R.string.webview_image_cache_512mb),
+                Option(1024, R.string.webview_image_cache_1gb),
+                Option(2048, R.string.webview_image_cache_2gb),
+            ),
+            selected = { appPreferences.webViewImageCacheMaxSizeMb },
+            onSelect = { sizeMb ->
+                appPreferences.webViewImageCacheMaxSizeMb = sizeMb
+                refreshImageCacheSize()
+            },
+        )
+        action(
+            R.string.pref_webview_image_cache_clear_title,
+            summary = {
+                imageCacheSizeBytes?.let { bytes ->
+                    getString(
+                        R.string.pref_webview_image_cache_clear_summary,
+                        Formatter.formatShortFileSize(requireContext(), bytes),
+                    )
+                } ?: getText(R.string.pref_webview_image_cache_clear_summary_calculating)
+            },
+            visible = { appPreferences.webViewImageCacheMaxSizeMb > 0 || (imageCacheSizeBytes ?: 0L) > 0L },
+            onClick = {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        webViewImageCache.clear()
+                    }
+                    refreshImageCacheSize()
+                    context?.toast(R.string.toast_webview_image_cache_cleared)
+                }
+            },
+        )
     }
 
     private fun SettingsList.addIntegratedPlayerSettings() {

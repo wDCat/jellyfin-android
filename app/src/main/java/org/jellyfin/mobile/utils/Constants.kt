@@ -41,6 +41,7 @@ object Constants {
     const val PREF_SOCKS5_PROXY_IP_RULES = "pref_socks5_proxy_ip_rules"
     const val PREF_SOCKS5_PROXY_AUTO_DATA_SAVER = "pref_socks5_proxy_auto_data_saver"
     const val PREF_SOCKS5_PROXY_AUTO_PREFER_STRM = "pref_socks5_proxy_auto_prefer_strm"
+    const val PREF_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB = "pref_webview_image_cache_max_size_mb"
     const val PREF_END_PROCESS_ON_EXIT = "pref_end_process_on_exit"
     const val PREF_CLEAR_CACHE_ON_STARTUP = "pref_clear_cache_on_startup"
     const val PREF_DOWNLOAD_METHOD = "pref_download_method"

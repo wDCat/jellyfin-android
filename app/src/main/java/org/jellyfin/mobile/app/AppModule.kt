@@ -53,6 +53,7 @@ import org.jellyfin.mobile.utils.extractId
 import org.jellyfin.mobile.utils.isLowRamDevice
 import org.jellyfin.mobile.webapp.RemoteVolumeProvider
 import org.jellyfin.mobile.webapp.WebViewFragment
+import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.util.AuthorizationHeaderBuilder
@@ -98,6 +99,7 @@ val applicationModule = module {
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
             .build()
     }
+    single { WebViewImageCache(androidApplication(), get(), get()) }
     single { PermissionRequestHelper() }
     single { RemoteVolumeProvider(get()) }
     single(named(PLAYER_EVENT_CHANNEL)) { Channel<PlayerEvent>() }
@@ -186,7 +188,7 @@ val applicationModule = module {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             .setCacheWriteDataSinkFactory(null)
             .setCacheKeyFactory { spec ->
-                spec.key ?: spec.uri.extractId()
+                spec.key ?: spec.uri.extractId() ?: spec.uri.toString()
             }
     }
 

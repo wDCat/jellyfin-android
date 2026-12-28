@@ -72,6 +72,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val customHosts: CustomHosts by inject()
     private val socks5Proxy: Socks5Proxy by inject()
     private val hostsWebViewProxy: HostsWebViewProxy by inject()
+    private val webViewImageCache: WebViewImageCache by inject()
     private val mediaSourceFactory: MediaSource.Factory by inject()
     private var loadedNetworkState: WebViewNetworkState? = null
     private val mainViewModel: MainViewModel by activityViewModel()
@@ -139,6 +140,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             server,
             assetsPathHandler,
             mainViewModel,
+            webViewImageCache,
         ) {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
@@ -497,8 +499,6 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         fileChooserActivityLauncher.launch(intent)
     }
 
-    private companion object {
-        const val OVERLAY_WEB_VIEW_BACKGROUND = 0x01000000
     private data class WebViewNetworkState(
         val customHosts: Map<String, InetAddress>,
         val socks5Config: Socks5ProxyConfig?,
@@ -506,6 +506,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         val autoPreferStrm: Boolean,
     )
 
+    private companion object {
+        const val OVERLAY_WEB_VIEW_BACKGROUND = 0x01000000
         const val EXTRA_INITIAL_URL = "org.jellyfin.mobile.intent.extra.INITIAL_URL"
     }
 }

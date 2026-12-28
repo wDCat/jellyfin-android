@@ -37,6 +37,7 @@ abstract class JellyfinWebViewClient(
     private val server: ServerEntity,
     private val assetsPathHandler: AssetsPathHandler,
     private val mainViewModel: MainViewModel,
+    private val imageCache: WebViewImageCache,
 ) : WebViewClientCompat() {
 
     abstract fun onConnectedToWebapp()
@@ -98,7 +99,7 @@ abstract class JellyfinWebViewClient(
                 }
                 null
             }
-            else -> null
+            else -> imageCache.intercept(request, server)
         }
     }
 
@@ -120,7 +121,7 @@ abstract class JellyfinWebViewClient(
     ) {
         val description = when {
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_DESCRIPTION) -> error.description
-            else -> null
+            else -> imageCache.intercept(request, server)
         }
         val errorCode = when {
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_CODE) -> error.errorCode

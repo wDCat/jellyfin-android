@@ -26,7 +26,7 @@ import org.jellyfin.mobile.settings.ExternalPlayerPackage
 import org.jellyfin.mobile.ui.utils.shouldShowDownloadSettingsDialog
 import org.jellyfin.mobile.ui.utils.showDownloadSettingsDialog
 import org.jellyfin.mobile.webapp.WebViewFragment
-import org.jellyfin.sdk.model.serializer.toUUID
+import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import org.koin.android.ext.android.get
 import timber.log.Timber
 import java.util.UUID
@@ -114,12 +114,12 @@ fun Context.createMediaNotificationChannel(notificationManager: NotificationMana
 val Context.isLowRamDevice: Boolean
     get() = getSystemService<ActivityManager>()!!.isLowRamDevice
 
-fun Uri.extractId(): String {
+fun Uri.extractId(): String? {
     val uri = toString()
     val idRegex = Regex("""/([a-f0-9]{32}|[a-f0-9-]{36})/""")
     val idResult = idRegex.find(uri)
-    val itemId = idResult?.groups?.get(1)?.value.toString()
-    var item = itemId.toUUID().toString()
+    val itemId = idResult?.groups?.get(1)?.value ?: return null
+    var item = itemId.toUUIDOrNull()?.toString() ?: return null
 
     val subtitleRegex = Regex("""Subtitles/(\d+)/\d+/Stream.subrip|/(\d+).subrip""")
     val subtitleResult = subtitleRegex.find(uri)

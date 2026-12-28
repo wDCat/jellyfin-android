@@ -296,6 +296,18 @@ class AppPreferences(context: Context) {
     val subtitleTextSize: Int
         get() = sharedPreferences.getInt(Constants.PREF_SUBTITLE_TEXT_SIZE, DEFAULT_SUBTITLE_TEXT_SIZE)
 
+    var webViewImageCacheMaxSizeMb: Int
+        get() = sharedPreferences.getInt(
+            Constants.PREF_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB,
+            DEFAULT_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB,
+        ).coerceAtLeast(WEBVIEW_IMAGE_CACHE_DISABLED_MB)
+        set(value) = sharedPreferences.edit {
+            putInt(
+                Constants.PREF_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB,
+                value.coerceAtLeast(WEBVIEW_IMAGE_CACHE_DISABLED_MB),
+            )
+        }
+
     val subtitleBackground: String
         get() = sharedPreferences.getString(Constants.PREF_SUBTITLE_BACKGROUND, "transparent") ?: "transparent"
 
@@ -304,6 +316,8 @@ class AppPreferences(context: Context) {
         const val MAX_VIDEO_PROXY_VOLUME = 200
         const val DEFAULT_SUBTITLE_OFFSET = 24
         const val DEFAULT_SUBTITLE_TEXT_SIZE = 18
+        const val DEFAULT_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB = 512
+        const val WEBVIEW_IMAGE_CACHE_DISABLED_MB = 0
         private const val MAX_PORT = 65_535
     }
 }
