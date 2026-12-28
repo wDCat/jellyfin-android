@@ -79,11 +79,15 @@ val applicationModule = module {
         val localProxy: AppLocalProxy = get()
         OkHttpClient.Builder()
             .dns(hosts)
-            .proxySelector(AppProxySelector(socks5Proxy, localProxy, fallback = null))
+            .proxySelector(AppProxySelector(hosts, socks5Proxy, localProxy, fallback = null))
             .eventListener(HostsConnectionListener(hosts, socks5Proxy))
             .build()
             .also { client ->
-                val evictAll = { client.connectionPool.evictAll() }
+                val evictAll = {
+                    client.dispatcher.executorService.execute {
+                        client.connectionPool.evictAll()
+                    }
+                }
                 hosts.addListener(evictAll)
                 socks5Proxy.addListener(evictAll)
             }

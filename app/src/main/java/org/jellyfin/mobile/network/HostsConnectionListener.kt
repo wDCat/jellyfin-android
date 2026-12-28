@@ -1,5 +1,7 @@
 package org.jellyfin.mobile.network
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import okhttp3.Call
 import okhttp3.Connection
 import okhttp3.EventListener
@@ -16,11 +18,16 @@ class HostsConnectionListener(
 
     init {
         val closeAll = {
-            connections.values.toSet().forEach { socket ->
-                try {
-                    socket.close()
-                } catch (_: IOException) {
-                    // A request may have closed the socket concurrently.
+            val sockets = connections.values.toSet()
+            if (sockets.isNotEmpty()) {
+                Dispatchers.IO.asExecutor().execute {
+                    sockets.forEach { socket ->
+                        try {
+                            socket.close()
+                        } catch (_: IOException) {
+                            // A request may have closed the socket concurrently.
+                        }
+                    }
                 }
             }
         }

@@ -63,6 +63,9 @@ class SettingsFragment : Fragment() {
         Constants.PREF_SOCKS5_PROXY_PORT,
         Constants.PREF_SOCKS5_PROXY_USERNAME,
         Constants.PREF_SOCKS5_PROXY_PASSWORD,
+        Constants.PREF_SOCKS5_PROXY_IP_RULES,
+        Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER,
+        Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM,
     )
     private val socks5PreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in socks5PreferenceKeys) {
@@ -150,8 +153,39 @@ class SettingsFragment : Fragment() {
         )
         action(
             R.string.pref_socks5_proxy_config,
-            summary = { socks5Proxy.savedConfig?.toDisplaySummary() ?: getText(R.string.pref_socks5_proxy_not_configured) },
+            summary = {
+                val config = socks5Proxy.savedConfig
+                when {
+                    config == null -> getText(R.string.pref_socks5_proxy_not_configured)
+                    config.ipRules.isNotEmpty() -> getString(
+                        R.string.pref_socks5_proxy_summary_with_rules,
+                        config.toDisplaySummary(),
+                        config.ipRules.size,
+                    )
+                    else -> config.toDisplaySummary()
+                }
+            },
             onClick = { openSocks5ProxySettings(autoEnable = false) },
+        )
+        toggle(
+            Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER,
+            R.string.pref_socks5_proxy_auto_data_saver,
+            summaryRes = if (proxyOverrideSupported) {
+                R.string.pref_socks5_proxy_auto_data_saver_summary
+            } else {
+                R.string.socks5_proxy_webview_unsupported
+            },
+            enabled = { proxyOverrideSupported },
+        )
+        toggle(
+            Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM,
+            R.string.pref_socks5_proxy_auto_prefer_strm,
+            summaryRes = if (proxyOverrideSupported) {
+                R.string.pref_socks5_proxy_auto_prefer_strm_summary
+            } else {
+                R.string.socks5_proxy_webview_unsupported
+            },
+            enabled = { proxyOverrideSupported },
         )
 
         section(R.string.pref_category_interface)

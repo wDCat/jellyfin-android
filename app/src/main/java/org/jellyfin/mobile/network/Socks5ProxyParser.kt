@@ -14,9 +14,12 @@ data class Socks5ProxyConfig(
     val port: Int,
     val username: String? = null,
     val password: String? = null,
+    val ipRules: List<IpCidrRule> = emptyList(),
 ) {
     val hasAuth: Boolean
         get() = !username.isNullOrEmpty() || !password.isNullOrEmpty()
+
+    fun matchesIp(ipBytes: ByteArray): Boolean = ipRules.isEmpty() || ipRules.any { it.matches(ipBytes) }
 
     fun toUri(includeCredentials: Boolean = true): String {
         val formattedHost = if (':' in host && !host.startsWith('[')) "[$host]" else host
@@ -69,13 +72,19 @@ object Socks5ProxyParser {
         }
     }
 
-    fun parseFields(host: String, port: String, username: String, password: String): Socks5ProxyConfig {
+    fun parseFields(
+        host: String,
+        port: String,
+        username: String,
+        password: String,
+        ipRules: List<IpCidrRule> = emptyList(),
+    ): Socks5ProxyConfig {
         val normalizedHost = validateHost(host.trim())
         val parsedPort = parsePort(port.trim())
         val user = username.takeIf { it.isNotEmpty() }
         val pass = password.takeIf { it.isNotEmpty() }
         validateAuth(user, pass)
-        return Socks5ProxyConfig(normalizedHost, parsedPort, user, pass)
+        return Socks5ProxyConfig(normalizedHost, parsedPort, user, pass, ipRules)
     }
 
     fun parseIpLiteralOrNull(value: String): ByteArray? {

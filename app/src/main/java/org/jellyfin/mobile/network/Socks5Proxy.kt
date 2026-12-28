@@ -22,6 +22,7 @@ class Socks5Proxy(private val preferences: AppPreferences) {
         Constants.PREF_SOCKS5_PROXY_PORT,
         Constants.PREF_SOCKS5_PROXY_USERNAME,
         Constants.PREF_SOCKS5_PROXY_PASSWORD,
+        Constants.PREF_SOCKS5_PROXY_IP_RULES,
     )
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in trackedKeys) {
@@ -47,12 +48,19 @@ class Socks5Proxy(private val preferences: AppPreferences) {
 
     private fun readSavedConfig(): Socks5ProxyConfig? {
         if (!preferences.hasSocks5ProxyConfig) return null
+        val ipRules = try {
+            Socks5IpRuleParser.parse(preferences.socks5ProxyIpRules)
+        } catch (exception: IllegalArgumentException) {
+            Timber.e(exception, "Invalid saved SOCKS5 proxy IP/CIDR rules")
+            emptyList()
+        }
         return try {
             Socks5ProxyParser.parseFields(
                 host = preferences.socks5ProxyHost,
                 port = preferences.socks5ProxyPort.toString(),
                 username = preferences.socks5ProxyUsername,
                 password = preferences.socks5ProxyPassword,
+                ipRules = ipRules,
             )
         } catch (exception: IllegalArgumentException) {
             Timber.e(exception, "Invalid saved SOCKS5 proxy configuration")

@@ -8,10 +8,12 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -24,10 +26,13 @@ class HostsLocalProxy(
     private val server = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
     private val executor = Executors.newCachedThreadPool()
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
+    private val routedViaSocks5 = ConcurrentHashMap<String, Boolean>()
     private val slots = Semaphore(MAX_CONNECTIONS)
     val port: Int = server.localPort
 
     init {
+        hosts.addListener { routedViaSocks5.clear() }
+        socks5Proxy.addListener { routedViaSocks5.clear() }
         executor.execute {
             while (!server.isClosed) {
                 val client = try {
@@ -54,7 +59,18 @@ class HostsLocalProxy(
     }
 
     fun closeConnections() {
-        connections.toList().forEach(Socket::close)
+        routedViaSocks5.clear()
+        val snapshot = connections.toList()
+        if (snapshot.isEmpty()) return
+        executor.execute {
+            snapshot.forEach { socket ->
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                    // A connection may have been closed concurrently.
+                }
+            }
+        }
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -152,23 +168,55 @@ class HostsLocalProxy(
         }
     }
 
-    private fun connect(url: HttpUrl): Socket {
-        socks5Proxy.config?.let { socks5 ->
-            return Socks5Connector.connect(
-                proxy = socks5,
-                targetHost = url.host,
-                targetPort = url.port,
-                hosts = hosts,
-                localProxyPort = port,
-                connectTimeoutMs = CONNECT_TIMEOUT_MS,
-            )
+    fun wasHostRoutedViaSocks5(host: String): Boolean? = routedViaSocks5[host.lowercase(Locale.ROOT)]
+
+    private fun recordRoute(host: String, expectedConfig: Socks5ProxyConfig, viaSocks5: Boolean) {
+        if (socks5Proxy.config == expectedConfig) {
+            routedViaSocks5[host.lowercase(Locale.ROOT)] = viaSocks5
         }
+    }
+
+    private fun connect(url: HttpUrl): Socket {
+        val socks5 = socks5Proxy.config ?: return connectDirect(hosts.lookup(url.host), url.port)
+        if (socks5.ipRules.isEmpty()) {
+            return connectViaSocks5(socks5, url).also { recordRoute(url.host, socks5, true) }
+        }
+        val mappedOrLiteral = HostsParser.findAddress(hosts.entries, url.host)?.address
+            ?: Socks5ProxyParser.parseIpLiteralOrNull(url.host)
+        if (mappedOrLiteral != null) {
+            val addr = InetAddress.getByAddress(mappedOrLiteral)
+            return if (socks5.matchesIp(mappedOrLiteral)) {
+                require(!(addr.isLoopbackAddress && url.port == port)) { "Proxy loop" }
+                connectViaSocks5(socks5, url).also { recordRoute(url.host, socks5, true) }
+            } else {
+                connectDirect(listOf(addr), url.port).also { recordRoute(url.host, socks5, false) }
+            }
+        }
+        val resolved = hosts.lookup(url.host)
+        return if (resolved.any { socks5.matchesIp(it.address) }) {
+            connectViaSocks5(socks5, url).also { recordRoute(url.host, socks5, true) }
+        } else {
+            connectDirect(resolved, url.port).also { recordRoute(url.host, socks5, false) }
+        }
+    }
+
+    private fun connectViaSocks5(socks5: Socks5ProxyConfig, url: HttpUrl): Socket =
+        Socks5Connector.connect(
+            proxy = socks5,
+            targetHost = url.host,
+            targetPort = url.port,
+            hosts = hosts,
+            localProxyPort = port,
+            connectTimeoutMs = CONNECT_TIMEOUT_MS,
+        )
+
+    private fun connectDirect(addresses: List<InetAddress>, targetPort: Int): Socket {
         var failure: IOException? = null
-        for (address in hosts.lookup(url.host)) {
-            require(!(address.isLoopbackAddress && url.port == port)) { "Proxy loop" }
+        for (address in addresses) {
+            require(!(address.isLoopbackAddress && targetPort == port)) { "Proxy loop" }
             val socket = Socket(Proxy.NO_PROXY)
             try {
-                socket.connect(InetSocketAddress(address, url.port), CONNECT_TIMEOUT_MS)
+                socket.connect(InetSocketAddress(address, targetPort), CONNECT_TIMEOUT_MS)
                 return socket
             } catch (exception: IOException) {
                 socket.close()

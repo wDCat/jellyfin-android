@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
+import androidx.core.net.toUri
 import androidx.webkit.WebViewCompat
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -23,6 +24,8 @@ import org.jellyfin.mobile.BuildConfig
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.events.ActivityEvent
 import org.jellyfin.mobile.events.ActivityEventHandler
+import org.jellyfin.mobile.network.AppLocalProxy
+import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.Constants.EXTRA_ALBUM
@@ -52,6 +55,8 @@ import java.util.UUID
 @Suppress("unused")
 class NativeInterface(private val context: Context) : KoinComponent {
     private val appPreferences: AppPreferences by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
+    private val localProxy: AppLocalProxy by inject()
     private val activityEventHandler: ActivityEventHandler = get()
     private val remoteVolumeProvider: RemoteVolumeProvider by inject()
     private val deviceProfileBuilder: DeviceProfileBuilder by inject()
@@ -117,6 +122,28 @@ class NativeInterface(private val context: Context) : KoinComponent {
 
     @JavascriptInterface
     fun shouldHideVideoMediaControls(): Boolean = appPreferences.hideVideoMediaControls
+
+    @JavascriptInterface
+    fun shouldAutoEnableImageDataSaver(): Boolean =
+        socks5Proxy.config != null && appPreferences.socks5ProxyAutoDataSaver
+
+    @JavascriptInterface
+    fun shouldAutoPreferStrmVideoVersion(): Boolean =
+        socks5Proxy.config != null && appPreferences.socks5ProxyAutoPreferStrm
+
+    @JvmOverloads
+    @JavascriptInterface
+    fun isConnectedViaSocks5(hostname: String? = null): Boolean {
+        val targetHost = hostname
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching { get<ApiClient>().baseUrl?.toUri()?.host }.getOrNull()
+        return if (targetHost != null) {
+            localProxy.isHostUsingSocks5(targetHost)
+        } else {
+            socks5Proxy.config != null
+        }
+    }
 
     @JavascriptInterface
     fun updateMediaSession(args: String): Boolean {

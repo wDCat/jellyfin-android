@@ -82,6 +82,17 @@ class AppPreferences(context: Context) {
     val socks5ProxyPassword: String
         get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_PASSWORD, "").orEmpty()
 
+    val socks5ProxyIpRules: String
+        get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_IP_RULES, "").orEmpty()
+
+    var socks5ProxyAutoDataSaver: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER, false)
+        set(value) = sharedPreferences.edit { putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER, value) }
+
+    var socks5ProxyAutoPreferStrm: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM, false)
+        set(value) = sharedPreferences.edit { putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM, value) }
+
     val hasSocks5ProxyConfig: Boolean
         get() = socks5ProxyHost.isNotBlank() && socks5ProxyPort in 1..MAX_PORT
 
@@ -89,9 +100,28 @@ class AppPreferences(context: Context) {
         sharedPreferences.edit { putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled) }
     }
 
-    fun saveSocks5Proxy(enabled: Boolean, config: Socks5ProxyConfig?) {
+    fun saveSocks5Proxy(
+        enabled: Boolean,
+        config: Socks5ProxyConfig?,
+        autoDataSaver: Boolean? = null,
+        autoPreferStrm: Boolean? = null,
+        ipRules: String? = null,
+    ) {
         sharedPreferences.edit {
             putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled && config != null)
+            if (autoDataSaver != null) {
+                putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER, autoDataSaver)
+            }
+            if (autoPreferStrm != null) {
+                putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM, autoPreferStrm)
+            }
+            if (ipRules != null) {
+                if (ipRules.isBlank()) {
+                    remove(Constants.PREF_SOCKS5_PROXY_IP_RULES)
+                } else {
+                    putString(Constants.PREF_SOCKS5_PROXY_IP_RULES, ipRules)
+                }
+            }
             if (config == null) {
                 remove(Constants.PREF_SOCKS5_PROXY_HOST)
                 remove(Constants.PREF_SOCKS5_PROXY_PORT)

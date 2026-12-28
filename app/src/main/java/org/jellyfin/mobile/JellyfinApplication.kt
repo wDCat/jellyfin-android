@@ -44,7 +44,7 @@ class JellyfinApplication : Application(), SingletonImageLoader.Factory {
             )
         }.koin
 
-        ProxySelector.setDefault(AppProxySelector(koin.get(), koin.get(), ProxySelector.getDefault()))
+        ProxySelector.setDefault(AppProxySelector(koin.get(), koin.get(), koin.get(), ProxySelector.getDefault()))
 
         val clearCacheOnStartup = BuildConfig.DEBUG && koin.get<AppPreferences>().clearCacheOnStartup
         if (clearCacheOnStartup) {

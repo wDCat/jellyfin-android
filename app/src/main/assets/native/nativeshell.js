@@ -12,6 +12,7 @@ const features = [
     "multiserver",
     "physicalvolumecontrol",
     "remotecontrol",
+    "remotevideo",
     "subtitleappearancesettings",
     "subtitleburnsettings"
 ];
@@ -106,6 +107,18 @@ window.NativeShell = {
 
     selectServer() {
         window.NativeInterface.openServerSelection();
+    },
+
+    shouldAutoEnableImageDataSaver() {
+        return Boolean(window.NativeInterface?.shouldAutoEnableImageDataSaver?.());
+    },
+
+    shouldAutoPreferStrmVideoVersion() {
+        return Boolean(window.NativeInterface?.shouldAutoPreferStrmVideoVersion?.());
+    },
+
+    isConnectedViaSocks5() {
+        return Boolean(window.NativeInterface?.isConnectedViaSocks5?.(window.location.hostname));
     },
 
     getPlugins() {

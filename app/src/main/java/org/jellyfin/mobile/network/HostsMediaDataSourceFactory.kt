@@ -38,12 +38,14 @@ class HostsMediaDataSourceFactory(
 
     init {
         val resetEngine = {
-            synchronized(this) {
+            val cronetToShutdown = synchronized(this) {
                 val old = current
                 current = null
-                if (old?.users == 0) old.cronet?.shutdown()
+                if (old?.users == 0) old.cronet else null
             }
-            Unit
+            if (cronetToShutdown != null) {
+                executor.execute { cronetToShutdown.shutdown() }
+            }
         }
         hosts.addListener(resetEngine)
         socks5Proxy.addListener(resetEngine)

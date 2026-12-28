@@ -73,7 +73,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val socks5Proxy: Socks5Proxy by inject()
     private val hostsWebViewProxy: HostsWebViewProxy by inject()
     private val mediaSourceFactory: MediaSource.Factory by inject()
-    private var loadedNetworkState: Pair<Map<String, InetAddress>, Socks5ProxyConfig?>? = null
+    private var loadedNetworkState: WebViewNetworkState? = null
     private val mainViewModel: MainViewModel by activityViewModel()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
     private lateinit var assetsPathHandler: AssetsPathHandler
@@ -345,8 +345,15 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         loadWithHosts(this)
     }
 
-    private fun currentNetworkState(): Pair<Map<String, InetAddress>, Socks5ProxyConfig?> =
-        customHosts.entries to socks5Proxy.config
+    private fun currentNetworkState(): WebViewNetworkState {
+        val socks5Config = socks5Proxy.config
+        return WebViewNetworkState(
+            customHosts = customHosts.entries,
+            socks5Config = socks5Config,
+            autoImageDataSaver = socks5Config != null && appPreferences.socks5ProxyAutoDataSaver,
+            autoPreferStrm = socks5Config != null && appPreferences.socks5ProxyAutoPreferStrm,
+        )
+    }
 
     private fun reloadIfNetworkChanged(webView: WebView) {
         if (loadedNetworkState != null && loadedNetworkState != currentNetworkState()) {
@@ -492,6 +499,13 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     private companion object {
         const val OVERLAY_WEB_VIEW_BACKGROUND = 0x01000000
+    private data class WebViewNetworkState(
+        val customHosts: Map<String, InetAddress>,
+        val socks5Config: Socks5ProxyConfig?,
+        val autoImageDataSaver: Boolean,
+        val autoPreferStrm: Boolean,
+    )
+
         const val EXTRA_INITIAL_URL = "org.jellyfin.mobile.intent.extra.INITIAL_URL"
     }
 }
