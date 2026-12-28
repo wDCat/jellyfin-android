@@ -217,6 +217,8 @@
             itemId: itemId,
             mediaSourceId: mediaSource ? mediaSource.Id : '',
             sourcePath: mediaSource?.Path || '',
+            directHttp: mediaSource?.Protocol?.toLowerCase?.() === 'http' && mediaSource.SupportsDirectPlay &&
+                !Object.keys(mediaSource.RequiredHttpHeaders || {}).length,
             playSessionId: data.PlaySessionId || '',
             nativeVideoSupported: nativeVideoSupported,
             audioStreamIndices: audioStreamIndices,
@@ -1280,7 +1282,11 @@
             if (resolveBlob) {
                 bridge.resolveAndSetSource(this.videoId, this._playbackContext.itemId, this._playbackContext.mediaSourceId);
             } else {
-                bridge.setSource(this.videoId, value);
+                // A static Jellyfin stream can wrap the OpenList URL from PlaybackInfo.
+                const context = this._playbackContext;
+                const useDownload = context?.directHttp && /^https?:\/\/[^?#]+\/d\//i.test(context.sourcePath) &&
+                    /\/videos\/[^/?]+\/stream(?:\.\w+)?\?/i.test(value) && /[?&]static=true(?:&|$)/i.test(value);
+                bridge.setSource(this.videoId, useDownload ? context.sourcePath : value);
             }
             bridge.setVolume(this.videoId, this._muted ? 0 : this._volume);
             this.setRate(this._playbackRate);
