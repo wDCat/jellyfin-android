@@ -37,6 +37,7 @@ import org.jellyfin.mobile.network.HostsConnectionListener
 import org.jellyfin.mobile.network.HostsMediaDataSourceFactory
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.StartupConnectionProbe
 import org.jellyfin.mobile.network.webdav.WebDavClient
 import org.jellyfin.mobile.network.webdav.WebDavMediaSourceFactory
 import org.jellyfin.mobile.network.webdav.WebDavMountResolver
@@ -56,6 +57,7 @@ import org.jellyfin.mobile.utils.PermissionRequestHelper
 import org.jellyfin.mobile.utils.extractId
 import org.jellyfin.mobile.utils.isLowRamDevice
 import org.jellyfin.mobile.webapp.RemoteVolumeProvider
+import org.jellyfin.mobile.webapp.StartupApiPrefetcher
 import org.jellyfin.mobile.webapp.WebViewFragment
 import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
@@ -107,6 +109,8 @@ val applicationModule = module {
             .build()
     }
     single { WebViewImageCache(androidApplication(), get(), get()) }
+    single { StartupConnectionProbe(get(), get()) }
+    single { StartupApiPrefetcher(get(), get(), get(), get()) }
     single { PermissionRequestHelper() }
     single { RemoteVolumeProvider(get()) }
     single(named(PLAYER_EVENT_CHANNEL)) { Channel<PlayerEvent>() }
@@ -126,7 +130,7 @@ val applicationModule = module {
     single { MediaSegments(get()) }
 
     // ViewModels
-    viewModel { MainViewModel(get(), get(), get()) }
+    viewModel { MainViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel { DownloadsViewModel() }
 
     // Fragments

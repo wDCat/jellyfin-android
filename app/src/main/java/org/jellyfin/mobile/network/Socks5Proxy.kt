@@ -15,9 +15,13 @@ class Socks5Proxy(private val preferences: AppPreferences) {
     val savedConfig: Socks5ProxyConfig?
         get() = readSavedConfig()
 
+    val automaticRouteEnabled: Boolean
+        get() = preferences.socks5ProxyEnabled && preferences.socks5ProxyAutoRoute
+
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val trackedKeys = setOf(
         Constants.PREF_SOCKS5_PROXY_ENABLED,
+        Constants.PREF_SOCKS5_PROXY_AUTO_ROUTE,
         Constants.PREF_SOCKS5_PROXY_HOST,
         Constants.PREF_SOCKS5_PROXY_PORT,
         Constants.PREF_SOCKS5_PROXY_USERNAME,
@@ -26,12 +30,7 @@ class Socks5Proxy(private val preferences: AppPreferences) {
     )
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in trackedKeys) {
-            val updated = readActiveConfig()
-            if (updated != config) {
-                Socks5Connector.clearCapabilities()
-                config = updated
-                listeners.forEach { it() }
-            }
+            updateConfig(readActiveConfig())
         }
     }
 
@@ -41,6 +40,28 @@ class Socks5Proxy(private val preferences: AppPreferences) {
 
     fun addListener(listener: () -> Unit) {
         listeners.add(listener)
+    }
+
+    fun prepareAutomaticRoute(): Socks5ProxyConfig? {
+        if (!automaticRouteEnabled) return null
+        return readActiveConfig()?.also(::updateConfig)
+    }
+
+    fun preferDirectForStartup(expectedConfig: Socks5ProxyConfig): Boolean {
+        if (!automaticRouteEnabled || config != expectedConfig) return false
+        updateConfig(null)
+        return true
+    }
+
+    fun restoreSavedRoute() {
+        updateConfig(readActiveConfig())
+    }
+
+    private fun updateConfig(updated: Socks5ProxyConfig?) {
+        if (updated == config) return
+        Socks5Connector.clearCapabilities()
+        config = updated
+        listeners.forEach { it() }
     }
 
     private fun readActiveConfig(): Socks5ProxyConfig? =

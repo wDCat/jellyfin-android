@@ -12,6 +12,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient.FileChooserParams
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
@@ -74,6 +76,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val socks5Proxy: Socks5Proxy by inject()
     private val hostsWebViewProxy: HostsWebViewProxy by inject()
     private val webViewImageCache: WebViewImageCache by inject()
+    private val startupApiPrefetcher: StartupApiPrefetcher by inject()
     private val httpClient: OkHttpClient by inject()
     private val mediaSourceFactory: MediaSource.Factory by inject()
     private var loadedNetworkState: WebViewNetworkState? = null
@@ -136,6 +139,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         }
         initialUrl = requireArguments().getString(EXTRA_INITIAL_URL)
 
+        val mainActivity = activity as? MainActivity
         assetsPathHandler = AssetsPathHandler(requireContext())
         jellyfinWebViewClient = object : JellyfinWebViewClient(
             lifecycleScope,
@@ -143,7 +147,13 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             assetsPathHandler,
             mainViewModel,
             webViewImageCache,
+            startupApiPrefetcher,
         ) {
+            override fun shouldInterceptRequest(webView: WebView, request: WebResourceRequest): WebResourceResponse? {
+                mainActivity?.reportStartupWebRequest(server.id, request)
+                return super.shouldInterceptRequest(webView, request)
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 nativeUi?.reset()
@@ -347,7 +357,12 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             requireActivity(), this, webViewBinding!!.nativeUiOverlay, server.hostname, appPreferences.nativeMaterialUi,
         ) { videoOverlayManager?.visiblePlaybackSurface() }
         appPreferences.registerListener(nativeUiPreference)
-        loadWithHosts(this)
+        val webView = this
+        viewLifecycleOwner.lifecycleScope.launch {
+            if (mainViewModel.awaitServerStartup(server.id) && mainViewModel.probeFailedServerId.value != server.id) {
+                loadWithHosts(webView)
+            }
+        }
     }
 
     private fun currentNetworkState(): WebViewNetworkState {
@@ -358,6 +373,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             autoImageDataSaver = socks5Config != null && appPreferences.socks5ProxyAutoDataSaver,
             autoPreferStrm = socks5Config != null && appPreferences.socks5ProxyAutoPreferStrm,
         )
+    }
+
+    internal fun reloadForNetworkChange() {
+        webViewBinding?.webView?.let(::reloadIfNetworkChanged)
     }
 
     private fun reloadIfNetworkChanged(webView: WebView) {

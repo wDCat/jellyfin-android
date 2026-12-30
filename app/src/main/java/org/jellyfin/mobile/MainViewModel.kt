@@ -3,29 +3,29 @@ package org.jellyfin.mobile
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import org.jellyfin.mobile.app.ApiClientController
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.data.entity.UserEntity
+import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.StartupConnectionProbe
+import org.jellyfin.mobile.webapp.StartupApiPrefetcher
+import org.jellyfin.mobile.webapp.WebViewImageCache
 import timber.log.Timber
-import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 class MainViewModel(
     app: Application,
     private val apiClientController: ApiClientController,
-    private val okHttpClient: OkHttpClient,
+    private val startupApiPrefetcher: StartupApiPrefetcher,
+    private val webViewImageCache: WebViewImageCache,
+    private val socks5Proxy: Socks5Proxy,
+    private val startupConnectionProbe: StartupConnectionProbe,
 ) : AndroidViewModel(app) {
     private val _serverState: MutableStateFlow<ServerState> = MutableStateFlow(ServerState.Pending)
     val serverState: StateFlow<ServerState> get() = _serverState
@@ -39,30 +39,87 @@ class MainViewModel(
     private val _userState: MutableStateFlow<UserState> = MutableStateFlow(UserState.Pending)
     val userState: StateFlow<UserState> get() = _userState
 
-    private val probeClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
-            .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .callTimeout(PROBE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
-    }
-
+    private var startupJob: Job? = null
     private var startupProbeJob: Job? = null
+    private var startupRouteFailure: Pair<Long, StartupConnectionProbe.Result>? = null
     private var readyServerId: Long? = null
 
     init {
-        viewModelScope.launch {
-            refreshServer(startProbe = true)
-            refreshUser()
+        viewModelScope.launch(Dispatchers.IO) {
+            webViewImageCache.warmUp()
+        }
+        startupJob = viewModelScope.launch {
+            val serverEntity = apiClientController.loadSavedServer()
+            val userEntity = apiClientController.loadSavedUser()
+            _userState.value = userEntity?.let { entity -> UserState.Available(entity) } ?: UserState.Unset
+            if (serverEntity == null) {
+                _serverState.value = ServerState.Unset
+            } else {
+                startSavedServer(serverEntity, userEntity)
+            }
         }
     }
 
-    suspend fun switchServer(hostname: String) {
+    private suspend fun startSavedServer(server: ServerEntity, user: UserEntity?) {
+        val routeResult = if (socks5Proxy.automaticRouteEnabled) {
+            _serverState.value = ServerState.SelectingRoute(server)
+            startupConnectionProbe.selectAutomaticRoute(server.hostname)
+        } else {
+            null
+        }
+        when (routeResult) {
+            null -> {
+                startupApiPrefetcher.prefetch(server, user)
+                startBackgroundProbe(server)
+            }
+            StartupConnectionProbe.Result.Success -> {
+                _verifiedServerId.value = server.id
+                startupApiPrefetcher.prefetch(server, user)
+            }
+            else -> {
+                startupRouteFailure = server.id to routeResult
+                _probeFailedServerId.value = server.id
+            }
+        }
+        _serverState.value = ServerState.Available(server)
+    }
+
+    suspend fun awaitServerStartup(serverId: Long): Boolean {
+        val state = serverState.first { it !is ServerState.Pending && it !is ServerState.SelectingRoute }
+        return state.server?.id == serverId
+    }
+
+    fun takeStartupRouteFailure(serverId: Long): StartupConnectionProbe.Result? {
+        val failure = startupRouteFailure?.takeIf { it.first == serverId } ?: return null
+        startupRouteFailure = null
+        return failure.second
+    }
+
+    fun restartStartupForRouteChange() {
+        val server = _serverState.value.server ?: return
+        val user = (_userState.value as? UserState.Available)?.user
+        startupJob?.cancel()
+        startupJob = null
         cancelStartupProbe()
+        startupApiPrefetcher.clear()
+        startupRouteFailure = null
+        readyServerId = null
+        _verifiedServerId.value = null
+        _probeFailedServerId.value = null
+        startupApiPrefetcher.prefetch(server, user)
+        startBackgroundProbe(server)
+        _serverState.value = ServerState.Available(server)
+    }
+
+    suspend fun switchServer(hostname: String) {
+        startupJob?.cancel()
+        startupJob = null
+        cancelStartupProbe()
+        startupApiPrefetcher.clear()
         readyServerId = null
         _probeFailedServerId.value = null
         apiClientController.setupServer(hostname)
-        refreshServer(startProbe = false)
+        refreshServer()
         _verifiedServerId.value = (_serverState.value as? ServerState.Available)?.server?.id
         refreshUser()
     }
@@ -76,29 +133,33 @@ class MainViewModel(
     fun markWebappReady(serverId: Long) {
         readyServerId = serverId
         cancelStartupProbe()
+        startupApiPrefetcher.schedulePostReadyClear(serverId)
         _verifiedServerId.value = serverId
         _probeFailedServerId.value = null
     }
 
     suspend fun setupUser(serverId: Long, userId: UUID, accessToken: String) {
+        val currentUser = (_userState.value as? UserState.Available)?.user
+        val userChanged = currentUser == null ||
+            currentUser.serverId != serverId ||
+            currentUser.userId != userId ||
+            currentUser.accessToken != accessToken
+        if (userChanged) {
+            startupApiPrefetcher.clear()
+        }
         apiClientController.setupUser(serverId, userId, accessToken)
         refreshUser()
     }
 
-    private suspend fun refreshServer(startProbe: Boolean) {
+    private suspend fun refreshServer() {
         val serverEntity = apiClientController.loadSavedServer()
         _serverState.value = serverEntity?.let { entity -> ServerState.Available(entity) } ?: ServerState.Unset
-        if (startProbe && serverEntity != null) {
-            _probeFailedServerId.value = null
-            startBackgroundProbe(serverEntity)
-        }
     }
 
     private fun startBackgroundProbe(server: ServerEntity) {
         cancelStartupProbe()
-        val probeUrl = "${server.hostname.trimEnd('/')}$PROBE_PATH"
         startupProbeJob = viewModelScope.launch {
-            val success = executeProbe(probeUrl)
+            val success = startupApiPrefetcher.awaitStartupProbe(server.id)
             if (success) {
                 Timber.d("Background startup probe succeeded for %s", server.hostname)
                 _verifiedServerId.value = server.id
@@ -117,45 +178,6 @@ class MainViewModel(
         startupProbeJob = null
     }
 
-    private suspend fun executeProbe(url: String): Boolean {
-        val request = try {
-            Request.Builder()
-                .url(url)
-                .get()
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache")
-                .build()
-        } catch (exception: IllegalArgumentException) {
-            Timber.w(exception, "Invalid startup probe URL: %s", url)
-            return false
-        }
-
-        return suspendCancellableCoroutine { continuation ->
-            val call = probeClient.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) {
-                        Timber.w(e, "Background startup probe network error for %s", url)
-                        continuation.resume(false)
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val isSuccessful = response.use { res ->
-                        if (!res.isSuccessful) {
-                            Timber.w("Background startup probe HTTP %d for %s", res.code, url)
-                        }
-                        res.isSuccessful
-                    }
-                    if (continuation.isActive) {
-                        continuation.resume(isSuccessful)
-                    }
-                }
-            })
-        }
-    }
-
     private suspend fun refreshUser() {
         val userEntity = apiClientController.loadSavedUser()
         _userState.value = userEntity?.let { entity -> UserState.Available(entity) } ?: UserState.Unset
@@ -165,7 +187,12 @@ class MainViewModel(
      * Temporarily unset the selected server to be able to connect to a different one
      */
     fun resetServer() {
+        startupJob?.cancel()
+        startupJob = null
         cancelStartupProbe()
+        startupApiPrefetcher.clear()
+        startupRouteFailure = null
+        socks5Proxy.restoreSavedRoute()
         readyServerId = null
         _verifiedServerId.value = null
         _probeFailedServerId.value = null
@@ -173,10 +200,9 @@ class MainViewModel(
         _userState.value = UserState.Unset
     }
 
-    private companion object {
-        const val PROBE_PATH = "/System/Info/Public"
-        const val PROBE_TIMEOUT_SECONDS = 5L
-        const val PROBE_CALL_TIMEOUT_SECONDS = 8L
+    override fun onCleared() {
+        startupApiPrefetcher.clear()
+        super.onCleared()
     }
 }
 
@@ -185,6 +211,7 @@ sealed class ServerState {
 
     object Pending : ServerState()
     object Unset : ServerState()
+    class SelectingRoute(override val server: ServerEntity) : ServerState()
     class Available(override val server: ServerEntity) : ServerState()
 }
 

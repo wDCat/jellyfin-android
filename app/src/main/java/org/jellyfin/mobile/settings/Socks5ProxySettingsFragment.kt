@@ -35,7 +35,6 @@ import org.jellyfin.mobile.network.AppLocalProxy
 import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.Socks5Connector
 import org.jellyfin.mobile.network.Socks5IpRuleParser
-import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.Socks5ProxyConfig
 import org.jellyfin.mobile.network.Socks5ProxyParser
 import org.koin.android.ext.android.inject
@@ -45,14 +44,13 @@ import com.google.android.material.R as MaterialR
 
 class Socks5ProxySettingsFragment : Fragment() {
     private val appPreferences: AppPreferences by inject()
-    private val socks5Proxy: Socks5Proxy by inject()
     private val customHosts: CustomHosts by inject()
     private val localProxy: AppLocalProxy by inject()
 
     private var binding: FragmentSocks5ProxySettingsBinding? = null
     private var syncingFields = false
     private var hadSavedConfig = false
-    private var initialSocks5Active = false
+    private var initialSocks5Enabled = false
     private var proxyOverrideSupported = false
     private var testJob: Job? = null
     private var restartDialog: AlertDialog? = null
@@ -69,7 +67,7 @@ class Socks5ProxySettingsFragment : Fragment() {
         val views = checkNotNull(binding)
         proxyOverrideSupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
         hadSavedConfig = appPreferences.hasSocks5ProxyConfig
-        initialSocks5Active = socks5Proxy.config != null
+        initialSocks5Enabled = appPreferences.socks5ProxyEnabled
 
         setupInsetsAndChrome(views)
         setupInitialValues(views)
@@ -111,6 +109,7 @@ class Socks5ProxySettingsFragment : Fragment() {
         val cornerRadius = (CARD_CORNER_DP * resources.displayMetrics.density).roundToInt().toFloat()
         listOf(
             views.enableCard,
+            views.autoRouteCard,
             views.autoDataSaverCard,
             views.autoPreferStrmCard,
             views.importCard,
@@ -135,6 +134,8 @@ class Socks5ProxySettingsFragment : Fragment() {
         views.enableSummary.setText(
             if (proxyOverrideSupported) R.string.socks5_proxy_enable_summary else R.string.socks5_proxy_webview_unsupported,
         )
+        views.autoRouteSwitch.isChecked = appPreferences.socks5ProxyAutoRoute
+        updateAutoRouteAvailability(views)
         views.autoDataSaverSwitch.isChecked = appPreferences.socks5ProxyAutoDataSaver
         views.autoDataSaverSwitch.isEnabled = proxyOverrideSupported
         views.autoDataSaverCard.isEnabled = proxyOverrideSupported
@@ -163,11 +164,23 @@ class Socks5ProxySettingsFragment : Fragment() {
         syncingFields = false
     }
 
+    private fun updateAutoRouteAvailability(views: FragmentSocks5ProxySettingsBinding) {
+        val enabled = proxyOverrideSupported && views.enableSwitch.isChecked
+        views.autoRouteCard.isEnabled = enabled
+        views.autoRouteSwitch.isEnabled = enabled
+        views.autoRouteTitle.isEnabled = enabled
+        views.autoRouteSummary.isEnabled = enabled
+    }
+
     private fun setupListeners(views: FragmentSocks5ProxySettingsBinding) {
         views.enableCard.setOnClickListener {
             if (proxyOverrideSupported) {
                 views.enableSwitch.isChecked = !views.enableSwitch.isChecked
             }
+        }
+        views.enableSwitch.setOnCheckedChangeListener { _, _ -> updateAutoRouteAvailability(views) }
+        views.autoRouteCard.setOnClickListener {
+            views.autoRouteSwitch.isChecked = !views.autoRouteSwitch.isChecked
         }
         views.autoDataSaverCard.setOnClickListener {
             if (proxyOverrideSupported) {
@@ -364,6 +377,7 @@ class Socks5ProxySettingsFragment : Fragment() {
         views.passwordInput.setText("")
         views.rulesInput.setText("")
         views.enableSwitch.isChecked = false
+        views.autoRouteSwitch.isChecked = false
         views.linkLayout.error = null
         views.linkLayout.helperText = getString(R.string.socks5_proxy_link_helper)
         views.hostLayout.error = null
@@ -379,6 +393,8 @@ class Socks5ProxySettingsFragment : Fragment() {
         val hostBlank = views.hostInput.text?.toString().isNullOrBlank()
         val portBlank = views.portInput.text?.toString().isNullOrBlank()
         val enabled = proxyOverrideSupported && views.enableSwitch.isChecked
+        val autoRoute = views.autoRouteSwitch.isChecked
+        val autoRouteChanged = autoRoute != appPreferences.socks5ProxyAutoRoute
         val autoDataSaver = views.autoDataSaverSwitch.isChecked
         val autoPreferStrm = views.autoPreferStrmSwitch.isChecked
         val rulesText = views.rulesInput.text?.toString().orEmpty()
@@ -395,6 +411,7 @@ class Socks5ProxySettingsFragment : Fragment() {
             appPreferences.saveSocks5Proxy(
                 enabled = false,
                 config = null,
+                autoRoute = autoRoute,
                 autoDataSaver = autoDataSaver,
                 autoPreferStrm = autoPreferStrm,
                 ipRules = rulesText,
@@ -404,15 +421,16 @@ class Socks5ProxySettingsFragment : Fragment() {
             appPreferences.saveSocks5Proxy(
                 enabled = enabled,
                 config = config,
+                autoRoute = autoRoute,
                 autoDataSaver = autoDataSaver,
                 autoPreferStrm = autoPreferStrm,
                 ipRules = rulesText,
             )
         }
         hideKeyboard(views.root)
-        val isNowActive = socks5Proxy.config != null
-        if (isNowActive != initialSocks5Active) {
-            initialSocks5Active = isNowActive
+        val isNowEnabled = appPreferences.socks5ProxyEnabled
+        if (isNowEnabled != initialSocks5Enabled || (isNowEnabled && autoRouteChanged)) {
+            initialSocks5Enabled = isNowEnabled
             showRestartDialog(views.root)
         } else {
             requireActivity().onBackPressedDispatcher.onBackPressed()

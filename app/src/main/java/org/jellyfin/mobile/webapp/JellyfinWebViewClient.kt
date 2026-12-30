@@ -38,6 +38,7 @@ abstract class JellyfinWebViewClient(
     private val assetsPathHandler: AssetsPathHandler,
     private val mainViewModel: MainViewModel,
     private val imageCache: WebViewImageCache,
+    private val startupApiPrefetcher: StartupApiPrefetcher,
 ) : WebViewClientCompat() {
 
     abstract fun onConnectedToWebapp()
@@ -99,7 +100,7 @@ abstract class JellyfinWebViewClient(
                 }
                 null
             }
-            else -> imageCache.intercept(request, server)
+            else -> startupApiPrefetcher.intercept(request, server) ?: imageCache.intercept(request, server)
         }
     }
 

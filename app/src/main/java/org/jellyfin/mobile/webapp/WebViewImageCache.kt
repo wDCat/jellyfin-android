@@ -2,6 +2,7 @@ package org.jellyfin.mobile.webapp
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -18,6 +19,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 internal fun webViewImageCacheDirectory(context: Context) = File(context.cacheDir, "webview_image_cache")
 
@@ -28,9 +30,16 @@ class WebViewImageCache(
 ) {
     private val cacheDir = webViewImageCacheDirectory(context)
     private val lock = Any()
+    private val cookieCache = ConcurrentHashMap<String, CachedCookie>()
     private var configuredMaxSizeMb = AppPreferences.WEBVIEW_IMAGE_CACHE_DISABLED_MB
     private var diskCache: Cache? = null
     private var httpClient: OkHttpClient? = null
+
+    fun warmUp() {
+        val cache = getClient()?.cache ?: return
+        runCatching { cache.initialize() }
+            .onFailure { Timber.w(it, "Failed to warm up WebView image cache") }
+    }
 
     fun intercept(request: WebResourceRequest, server: ServerEntity): WebResourceResponse? {
         if (!shouldCache(request, server)) return null
@@ -51,6 +60,7 @@ class WebViewImageCache(
     }
 
     fun clear() = synchronized(lock) {
+        cookieCache.clear()
         val cache = diskCache
         if (cache != null) {
             runCatching { cache.evictAll() }
@@ -150,11 +160,22 @@ class WebViewImageCache(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun getCookies(url: String): String? = try {
-        CookieManager.getInstance().getCookie(url)
-    } catch (e: Exception) {
-        Timber.w(e, "Failed to read WebView cookies for image request")
-        null
+    private fun getCookies(url: String): String? {
+        val uri = url.toUri()
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        val originKey = "$scheme://$host:${effectivePort(uri, scheme)}"
+        val nowMs = SystemClock.elapsedRealtime()
+        cookieCache[originKey]?.takeIf { nowMs < it.expiresAtMs }?.let { return it.cookie }
+
+        val cookie = try {
+            CookieManager.getInstance().getCookie(url)
+        } catch (e: Exception) {
+            Timber.w(e, "Failed to read WebView cookies for image request")
+            null
+        }
+        cookieCache[originKey] = CachedCookie(cookie, nowMs + COOKIE_CACHE_TTL_MS)
+        return cookie
     }
 
     private fun buildWebResourceResponse(response: Response): WebResourceResponse? {
@@ -200,8 +221,14 @@ class WebViewImageCache(
         }
     }
 
+    private class CachedCookie(
+        val cookie: String?,
+        val expiresAtMs: Long,
+    )
+
     private companion object {
         const val BYTES_PER_MB = 1024L * 1024L
+        const val COOKIE_CACHE_TTL_MS = 5_000L
         const val DEFAULT_HTTP_PORT = 80
         const val DEFAULT_HTTPS_PORT = 443
         const val IMAGES_PATH_SEGMENT = "/images/"

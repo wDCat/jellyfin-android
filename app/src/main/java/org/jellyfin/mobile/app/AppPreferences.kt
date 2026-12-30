@@ -74,6 +74,9 @@ class AppPreferences(context: Context) {
     val socks5ProxyEnabled: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, false)
 
+    val socks5ProxyAutoRoute: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_ROUTE, false)
+
     val socks5ProxyHost: String
         get() = sharedPreferences.getString(Constants.PREF_SOCKS5_PROXY_HOST, "").orEmpty()
 
@@ -114,9 +117,13 @@ class AppPreferences(context: Context) {
         autoDataSaver: Boolean? = null,
         autoPreferStrm: Boolean? = null,
         ipRules: String? = null,
+        autoRoute: Boolean? = null,
     ) {
         sharedPreferences.edit {
             putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled && config != null)
+            if (autoRoute != null) {
+                putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_ROUTE, autoRoute)
+            }
             if (autoDataSaver != null) {
                 putBoolean(Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER, autoDataSaver)
             }
@@ -239,13 +246,6 @@ class AppPreferences(context: Context) {
         get() = sharedPreferences.getString(Constants.PREF_VIDEO_PLAYER_TYPE, null) ?: VideoPlayerType.WEB_PLAYER
         set(value) = sharedPreferences.edit { putString(Constants.PREF_VIDEO_PLAYER_TYPE, value) }
 
-    val exoPlayerStartLandscapeVideoInLandscape: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_START_LANDSCAPE_VIDEO_IN_LANDSCAPE, false)
-
-    val exoPlayerAllowSwipeGestures: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_ALLOW_SWIPE_GESTURES, true)
-
-    val exoPlayerAllowPressSpeedUp: Boolean
     val periodicPlaybackReporting: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_PERIODIC_PLAYBACK_REPORTING, true)
 
@@ -258,6 +258,13 @@ class AppPreferences(context: Context) {
     val pauseResumePlaybackReporting: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_PAUSE_RESUME_PLAYBACK_REPORTING, true)
 
+    val exoPlayerStartLandscapeVideoInLandscape: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_START_LANDSCAPE_VIDEO_IN_LANDSCAPE, false)
+
+    val exoPlayerAllowSwipeGestures: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_ALLOW_SWIPE_GESTURES, true)
+
+    val exoPlayerAllowPressSpeedUp: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_ALLOW_PRESS_SPEED_UP, true)
 
     val exoPlayerRememberBrightness: Boolean

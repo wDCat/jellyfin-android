@@ -9,9 +9,14 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.Menu
 import android.view.OrientationEventListener
 import android.view.View
+import android.webkit.WebResourceRequest
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -20,6 +25,7 @@ import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.splashscreen.SplashScreen
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.isVisible
@@ -27,6 +33,10 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withStarted
+import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -48,16 +58,17 @@ import org.jellyfin.mobile.utils.BluetoothPermissionHelper
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.PermissionRequestHelper
 import org.jellyfin.mobile.utils.SmartOrientationListener
+import org.jellyfin.mobile.utils.applyWindowInsetsAsMargins
 import org.jellyfin.mobile.utils.extensions.addFragment
 import org.jellyfin.mobile.utils.extensions.replaceFragment
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.webapp.RemotePlayerService
+import org.jellyfin.mobile.webapp.StartupWebResource
 import org.jellyfin.mobile.webapp.WebViewFragment
 import org.koin.android.ext.android.get
 import org.koin.android.ext.android.inject
 import org.koin.androidx.fragment.android.setupKoinFragmentFactory
 import org.koin.androidx.viewmodel.ext.android.viewModel
-import timber.log.Timber
 
 class MainActivity : AppCompatActivity() {
     private val appPreferences: AppPreferences by inject()
@@ -71,16 +82,21 @@ class MainActivity : AppCompatActivity() {
 
     private var exitProcessOnDestroy = false
     private var startedDirectlyInSettings = false
+    private var exitOnSettingsBack = false
     private var pendingOpenSettings = false
+    @Volatile
     private var startupOverlayDismissed = false
+    private val latestStartupResource = MutableStateFlow<StartupWebResource?>(null)
+    private var startupConnectedServerId: Long? = null
     private var startupSplashOverlay: View? = null
     private var startupSplashStatusContainer: View? = null
     private var startupSplashStatusText: TextView? = null
     private var startupSplashServerText: TextView? = null
-    private val startupOverlayTimeoutRunnable = Runnable {
-        Timber.w("Startup overlay safety timeout reached (%dms)", STARTUP_OVERLAY_TIMEOUT_MS)
-        dismissStartupOverlay(animate = true)
-    }
+    private var startupSplashResourceText: TextView? = null
+    private var startupSplashElapsedText: TextView? = null
+    private var startupAdvancedMenu: PopupMenu? = null
+    private var startupElapsedBaseMs: Long = 0L
+    private var startupElapsedJob: Job? = null
 
     var serviceBinder: RemotePlayerService.ServiceBinder? = null
         private set
@@ -114,6 +130,11 @@ class MainActivity : AppCompatActivity() {
         // This is the same default action as in Activity.onBackPressed
         if (!supportFragmentManager.isStateSaved && supportFragmentManager.popBackStackImmediate()) {
             // Removed fragment from back stack
+            return@callback
+        }
+
+        if (exitOnSettingsBack) {
+            exitApp()
             return@callback
         }
 
@@ -213,6 +234,7 @@ class MainActivity : AppCompatActivity() {
         with(activityEventHandler) { subscribe() }
 
         startedDirectlyInSettings = savedInstanceState?.getBoolean(STATE_STARTED_DIRECTLY_IN_SETTINGS) == true
+        exitOnSettingsBack = savedInstanceState?.getBoolean(STATE_EXIT_ON_SETTINGS_BACK) == true
         if (savedInstanceState == null && intent?.action == Constants.ACTION_OPEN_SETTINGS) {
             startedDirectlyInSettings = true
             intent.action = null
@@ -233,6 +255,14 @@ class MainActivity : AppCompatActivity() {
             }.collectLatest { (state, verifiedId, probeFailedId) ->
                 lifecycle.withStarted {
                     handleServerState(state, verifiedId, probeFailedId)
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            latestStartupResource.collect { resource ->
+                if (!startupOverlayDismissed && resource != null && resource.serverId == startupConnectedServerId) {
+                    showStartupResource(resource)
                 }
             }
         }
@@ -265,7 +295,9 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_STARTED_DIRECTLY_IN_SETTINGS, startedDirectlyInSettings)
+        outState.putBoolean(STATE_EXIT_ON_SETTINGS_BACK, exitOnSettingsBack)
         outState.putBoolean(STATE_STARTUP_OVERLAY_DISMISSED, startupOverlayDismissed)
+        outState.putLong(STATE_STARTUP_ELAPSED_BASE_MS, startupElapsedBaseMs)
     }
 
     override fun onPostResume() {
@@ -280,6 +312,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsFromShortcut() {
+        if (supportFragmentManager.isStateSaved) return
         dismissStartupOverlayImmediate()
         val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
         if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) {
@@ -291,6 +324,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             supportFragmentManager.addFragment<SettingsFragment>()
         }
+    }
+
+    private inline fun <reified T : Fragment> openSettingsFromStartupOverlay() {
+        if (supportFragmentManager.isStateSaved) return
+        dismissStartupOverlayImmediate()
+        startedDirectlyInSettings = true
+        exitOnSettingsBack = true
+        supportFragmentManager.popBackStack(null, FragmentManager.POP_BACK_STACK_INCLUSIVE)
+        supportFragmentManager.replaceFragment<T>()
     }
 
     private fun setupSplashExitListener(splashScreen: SplashScreen) {
@@ -306,20 +348,119 @@ class MainActivity : AppCompatActivity() {
         startupSplashStatusContainer = findViewById(R.id.startup_splash_status_container)
         startupSplashStatusText = findViewById(R.id.startup_splash_status_text)
         startupSplashServerText = findViewById(R.id.startup_splash_server_text)
+        startupSplashResourceText = findViewById(R.id.startup_splash_resource_text)
+        startupSplashElapsedText = findViewById(R.id.startup_splash_elapsed_text)
+        startupElapsedBaseMs = savedInstanceState
+            ?.getLong(STATE_STARTUP_ELAPSED_BASE_MS, 0L)
+            ?.takeIf { it > 0L }
+            ?: SystemClock.elapsedRealtime()
+        findViewById<View>(R.id.startup_splash_footer).applyWindowInsetsAsMargins()
+        findViewById<View>(R.id.startup_splash_advanced_button).setOnClickListener {
+            showStartupAdvancedMenu(it)
+        }
         if (savedInstanceState?.getBoolean(STATE_STARTUP_OVERLAY_DISMISSED) == true) {
             dismissStartupOverlayImmediate()
+        } else {
+            startStartupElapsedTimer()
         }
     }
 
-    private fun updateStartupOverlayStatus(server: ServerEntity, isConnected: Boolean) {
+    private fun startStartupElapsedTimer() {
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
+        if (startupOverlayDismissed) return
+        startupElapsedJob = lifecycleScope.launch {
+            while (!startupOverlayDismissed) {
+                val elapsedSeconds =
+                    (SystemClock.elapsedRealtime() - startupElapsedBaseMs).coerceAtLeast(0L) / MILLIS_PER_SECOND
+                startupSplashElapsedText?.text = getString(R.string.startup_elapsed_time, elapsedSeconds)
+                delay(STARTUP_ELAPSED_UPDATE_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun showStartupAdvancedMenu(anchor: View) {
+        startupAdvancedMenu?.dismiss()
+        val popupMenu = PopupMenu(
+            ContextThemeWrapper(this, R.style.AppTheme_Settings),
+            anchor,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        )
+        popupMenu.menu.add(Menu.NONE, MENU_ID_ENTER_DIRECTLY, Menu.NONE, R.string.startup_enter_directly)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            val socks5TitleRes = when {
+                socks5Proxy.config != null -> R.string.startup_disable_socks5
+                socks5Proxy.savedConfig != null -> R.string.startup_enable_socks5
+                else -> R.string.startup_configure_socks5
+            }
+            popupMenu.menu.add(Menu.NONE, MENU_ID_TOGGLE_SOCKS5, Menu.NONE, socks5TitleRes)
+        }
+        popupMenu.menu.add(Menu.NONE, MENU_ID_OPEN_SETTINGS, Menu.NONE, R.string.shortcut_settings_short)
+        popupMenu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_ID_ENTER_DIRECTLY -> {
+                    dismissStartupOverlay(animate = true)
+                    true
+                }
+                MENU_ID_TOGGLE_SOCKS5 -> {
+                    toggleSocks5FromStartupOverlay()
+                    true
+                }
+                MENU_ID_OPEN_SETTINGS -> {
+                    openSettingsFromStartupOverlay<SettingsFragment>()
+                    true
+                }
+                else -> false
+            }
+        }
+        popupMenu.setOnDismissListener {
+            if (startupAdvancedMenu === it) startupAdvancedMenu = null
+        }
+        startupAdvancedMenu = popupMenu
+        popupMenu.show()
+    }
+
+    private fun toggleSocks5FromStartupOverlay() {
+        when {
+            socks5Proxy.config != null -> appPreferences.setSocks5ProxyEnabled(false)
+            socks5Proxy.savedConfig != null -> {
+                if (!appPreferences.socks5ProxyEnabled) {
+                    appPreferences.setSocks5ProxyEnabled(true)
+                } else {
+                    socks5Proxy.restoreSavedRoute()
+                }
+            }
+            else -> {
+                openSettingsFromStartupOverlay<Socks5ProxySettingsFragment>()
+                return
+            }
+        }
+        startupElapsedBaseMs = SystemClock.elapsedRealtime()
+        startStartupElapsedTimer()
+        latestStartupResource.value = null
+        startupConnectedServerId = null
+        mainViewModel.restartStartupForRouteChange()
+        (supportFragmentManager.findFragmentById(R.id.fragment_container) as? WebViewFragment)?.reloadForNetworkChange()
+        mainViewModel.serverState.value.server?.let { updateStartupOverlayStatus(it, isConnected = false) }
+    }
+
+    private fun updateStartupOverlayStatus(server: ServerEntity, isConnected: Boolean, selectingRoute: Boolean = false) {
         if (startupOverlayDismissed) return
         val statusContainer = startupSplashStatusContainer ?: return
         val statusRes = when {
             isConnected -> R.string.startup_probe_connected
+            selectingRoute -> R.string.startup_probe_selecting_route
             socks5Proxy.config != null -> R.string.startup_probe_connecting_via_proxy
             else -> R.string.startup_probe_connecting
         }
-        startupSplashStatusText?.setText(statusRes)
+        startupConnectedServerId = server.id.takeIf { isConnected }
+        val resource = latestStartupResource.value?.takeIf { it.serverId == startupConnectedServerId }
+        if (resource != null) {
+            showStartupResource(resource)
+        } else {
+            startupSplashStatusText?.setText(statusRes)
+            startupSplashResourceText?.isVisible = false
+        }
         startupSplashServerText?.text = server.hostname
         if (!statusContainer.isVisible) {
             statusContainer.alpha = 0f
@@ -328,6 +469,21 @@ class MainActivity : AppCompatActivity() {
                 .alpha(1f)
                 .setDuration(STARTUP_STATUS_FADE_DURATION_MS)
                 .start()
+        }
+    }
+
+    internal fun reportStartupWebRequest(serverId: Long, request: WebResourceRequest) {
+        if (startupOverlayDismissed) return
+        val server = mainViewModel.serverState.value as? ServerState.Available ?: return
+        if (server.server.id != serverId) return
+        StartupWebResource.fromRequest(serverId, request)?.let { latestStartupResource.value = it }
+    }
+
+    private fun showStartupResource(resource: StartupWebResource) {
+        startupSplashStatusText?.setText(resource.statusRes)
+        startupSplashResourceText?.apply {
+            text = resource.name
+            isVisible = resource.name != null
         }
     }
 
@@ -345,8 +501,11 @@ class MainActivity : AppCompatActivity() {
     private fun dismissStartupOverlay(animate: Boolean) {
         if (startupOverlayDismissed) return
         startupOverlayDismissed = true
+        startupAdvancedMenu?.dismiss()
+        startupAdvancedMenu = null
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
         val overlay = startupSplashOverlay ?: return
-        overlay.removeCallbacks(startupOverlayTimeoutRunnable)
         if (!overlay.isVisible) return
         if (animate) {
             overlay.animate()
@@ -363,13 +522,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun scheduleStartupOverlayTimeout() {
-        if (startupOverlayDismissed) return
-        val overlay = startupSplashOverlay ?: return
-        overlay.removeCallbacks(startupOverlayTimeoutRunnable)
-        overlay.postDelayed(startupOverlayTimeoutRunnable, STARTUP_OVERLAY_TIMEOUT_MS)
-    }
-
     private fun handleServerState(state: ServerState, verifiedServerId: Long?, probeFailedServerId: Long?) {
         if (startedDirectlyInSettings) return
         val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
@@ -377,6 +529,9 @@ class MainActivity : AppCompatActivity() {
         when (state) {
             ServerState.Pending -> {
                 // System splash screen stays visible while loading the saved server.
+            }
+            is ServerState.SelectingRoute -> {
+                updateStartupOverlayStatus(state.server, isConnected = false, selectingRoute = true)
             }
             is ServerState.Unset -> {
                 dismissStartupOverlayImmediate()
@@ -392,7 +547,6 @@ class MainActivity : AppCompatActivity() {
                         server = state.server,
                         isConnected = verifiedServerId == state.server.id,
                     )
-                    scheduleStartupOverlayTimeout()
                 }
                 supportFragmentManager.showServerFragment(
                     server = state.server,
@@ -433,12 +587,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        startupSplashOverlay?.removeCallbacks(startupOverlayTimeoutRunnable)
+        startupAdvancedMenu?.dismiss()
+        startupAdvancedMenu = null
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
         startupSplashStatusContainer?.animate()?.cancel()
         startupSplashOverlay = null
         startupSplashStatusContainer = null
         startupSplashStatusText = null
         startupSplashServerText = null
+        startupSplashResourceText = null
+        startupSplashElapsedText = null
         unbindService(serviceConnection)
         chromecast.destroy()
         super.onDestroy()
@@ -456,10 +615,16 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_STARTED_DIRECTLY_IN_SETTINGS = "started_directly_in_settings"
+        const val STATE_EXIT_ON_SETTINGS_BACK = "exit_on_settings_back"
         const val STATE_STARTUP_OVERLAY_DISMISSED = "startup_overlay_dismissed"
-        const val STARTUP_OVERLAY_TIMEOUT_MS = 20000L
+        const val STATE_STARTUP_ELAPSED_BASE_MS = "startup_elapsed_base_ms"
         const val STARTUP_OVERLAY_FADE_DURATION_MS = 150L
         const val STARTUP_STATUS_FADE_DURATION_MS = 120L
+        const val STARTUP_ELAPSED_UPDATE_INTERVAL_MS = 100L
+        const val MILLIS_PER_SECOND = 1000.0
+        const val MENU_ID_ENTER_DIRECTLY = 1
+        const val MENU_ID_TOGGLE_SOCKS5 = 2
+        const val MENU_ID_OPEN_SETTINGS = 3
     }
 }
 

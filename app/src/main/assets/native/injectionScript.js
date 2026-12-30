@@ -9,12 +9,17 @@
         mainScript.src.concat('?deferred=true')
     ];
 
-    // Hide Web splash logos and spinners while the native startup overlay covers the first load.
-    document.documentElement.classList.add('android-booting');
-
     // Give the video element a safe content box so native proxy bounds also stay below the status bar.
     const playbackInsets = document.createElement('style');
     playbackInsets.textContent = `
+        /* Use Android system fonts (Roboto + Noto Sans CJK) instead of loading WebFont slices. */
+        :root,
+        html,
+        html[lang] {
+            --jf-font-family: system-ui, -apple-system, sans-serif !important;
+            font-family: var(--jf-font-family);
+        }
+
         /* Always hide Web's built-in splash logo; the native startup overlay handles boot branding. */
         .splashLogo,
         #splashLogo {
@@ -23,10 +28,9 @@
             visibility: hidden !important;
         }
 
-        html.android-booting .docspinner,
-        html.android-booting .mdl-spinner {
-            opacity: 0 !important;
-            visibility: hidden !important;
+        html.android-boot-reveal .homePage.view-preparing:not(.hide) {
+            opacity: 1 !important;
+            pointer-events: auto !important;
         }
 
         @media (orientation: portrait) {
@@ -64,8 +68,6 @@
 
     // Load VideoElementProxy first (needs to intercept video element creation early),
     // but insert all scripts together so async=false fetches in parallel and executes in order.
-    const deferredBundleSrc = mainScript.src.concat('?deferred=true');
-    let deferredBundleElement = null;
     const scripts = (window.VideoProxyBridge && window.VideoProxyBridge.isEnabled())
         ? ['/native/VideoElementProxy.js', ...baseScripts]
         : baseScripts;
@@ -76,17 +78,12 @@
         scriptElement.charset = 'utf-8';
         // Dynamically inserted scripts need async=false to preserve order.
         scriptElement.async = false;
-        if (script === deferredBundleSrc) {
-            deferredBundleElement = scriptElement;
-        }
         document.body.appendChild(scriptElement);
     }
 
     // Wait until the first real page (home content or non-home screen like login) is rendered
     // before dismissing the native startup overlay.
     (() => {
-        const POST_BUNDLE_FALLBACK_MS = 6000;
-        const OUTER_FALLBACK_MS = 20000;
         const HOME_CONTENT_SELECTOR = [
             '.homeSectionsContainer .card',
             '.homeSectionsContainer .listItem',
@@ -100,13 +97,6 @@
         let finished = false;
         let rafPending = false;
         let observer = null;
-        let postBundleFallbackTimer = null;
-        let outerFallbackTimer = null;
-
-        function startPostBundleFallback() {
-            if (finished || postBundleFallbackTimer !== null) return;
-            postBundleFallbackTimer = setTimeout(() => finishBoot('post-bundle-timeout'), POST_BUNDLE_FALLBACK_MS);
-        }
 
         function finishBoot(reason) {
             if (finished) return;
@@ -117,15 +107,6 @@
             }
             window.removeEventListener('hashchange', scheduleCheck);
             document.removeEventListener('DOMContentLoaded', scheduleCheck);
-            if (postBundleFallbackTimer !== null) {
-                clearTimeout(postBundleFallbackTimer);
-                postBundleFallbackTimer = null;
-            }
-            if (outerFallbackTimer !== null) {
-                clearTimeout(outerFallbackTimer);
-                outerFallbackTimer = null;
-            }
-            document.documentElement.classList.remove('android-booting');
             console.info(`[AndroidBoot] First screen ready (${reason})`);
             requestAnimationFrame(() => {
                 requestAnimationFrame(() => {
@@ -134,30 +115,63 @@
             });
         }
 
-        function isScreenReady() {
+        function revealPreparingHome(preparingHome) {
+            document.documentElement.classList.add('android-boot-reveal');
+            let cleaned = false;
+            let timer = null;
+            function cleanup() {
+                if (cleaned) return;
+                cleaned = true;
+                if (timer !== null) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                preparingHome.removeEventListener('viewreveal', cleanup);
+                document.documentElement.classList.remove('android-boot-reveal');
+            }
+            preparingHome.addEventListener('viewreveal', cleanup, { once: true });
+            timer = setTimeout(cleanup, 5000);
+        }
+
+        function readyReason() {
+            if (document.querySelector('.docspinner.mdlSpinnerActive')) return null;
+            if (document.querySelector('.splashLogo:not(.hide), #splashLogo:not(.hide)')) return null;
+
             const page = document.querySelector('.mainAnimatedPage:not(.hide):not(.view-preparing)');
-            if (!page) return false;
-            if (document.querySelector('.docspinner.mdlSpinnerActive')) return false;
-            if (document.querySelector('.splashLogo:not(.hide), #splashLogo:not(.hide)')) return false;
+            if (page) {
+                const isHomePage = page.classList.contains('homePage')
+                    || page.id === 'indexPage'
+                    || /^#\/home(\.html)?(\?|$)/.test(location.hash);
 
-            const isHomePage = page.classList.contains('homePage')
-                || page.id === 'indexPage'
-                || /^#\/home(\.html)?(\?|$)/.test(location.hash);
+                if (isHomePage) {
+                    const content = page.querySelector(HOME_CONTENT_SELECTOR);
+                    return (content && content.getBoundingClientRect().height > 0) ? 'dom-ready' : null;
+                }
 
-            if (isHomePage) {
-                const content = page.querySelector(HOME_CONTENT_SELECTOR);
-                return Boolean(content && content.getBoundingClientRect().height > 0);
+                return (page.getBoundingClientRect().height > 0
+                    && Boolean(page.querySelector(NON_HOME_CONTENT_SELECTOR)))
+                    ? 'dom-ready'
+                    : null;
             }
 
-            return page.getBoundingClientRect().height > 0
-                && Boolean(page.querySelector(NON_HOME_CONTENT_SELECTOR));
+            const preparingHome = document.querySelector(
+                '.mainAnimatedPage.homePage.view-preparing:not(.hide), #indexPage.mainAnimatedPage.view-preparing:not(.hide)'
+            );
+            if (!preparingHome) return null;
+            const content = preparingHome.querySelector(HOME_CONTENT_SELECTOR);
+            if (content && content.getBoundingClientRect().height > 0) {
+                revealPreparingHome(preparingHome);
+                return 'dom-ready-preparing';
+            }
+            return null;
         }
 
         function checkReady() {
             rafPending = false;
             if (finished) return;
-            if (isScreenReady()) {
-                finishBoot('dom-ready');
+            const reason = readyReason();
+            if (reason) {
+                finishBoot(reason);
             }
         }
 
@@ -165,13 +179,6 @@
             if (finished || rafPending) return;
             rafPending = true;
             requestAnimationFrame(checkReady);
-        }
-
-        if (deferredBundleElement) {
-            deferredBundleElement.addEventListener('load', startPostBundleFallback, { once: true });
-            deferredBundleElement.addEventListener('error', startPostBundleFallback, { once: true });
-        } else {
-            startPostBundleFallback();
         }
 
         observer = new MutationObserver(scheduleCheck);
@@ -183,7 +190,6 @@
         });
         window.addEventListener('hashchange', scheduleCheck);
         document.addEventListener('DOMContentLoaded', scheduleCheck);
-        outerFallbackTimer = setTimeout(() => finishBoot('outer-timeout'), OUTER_FALLBACK_MS);
         scheduleCheck();
     })();
 
