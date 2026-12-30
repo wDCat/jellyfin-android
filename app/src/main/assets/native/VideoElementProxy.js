@@ -2446,6 +2446,23 @@
 
         document.addEventListener('click', openSettingsPage, true);
 
+        const menuStyle = document.createElement('style');
+        menuStyle.textContent = `
+            .actionSheet :is(.videoProxyVolumeMenuItem, [data-id="extension:org.jellyfin.android.audio-boost"])
+                + .actionSheetMenuItem[data-id="stats"] {
+                --video-proxy-menu-divider: var(--player-settings-divider, var(--md-sys-color-outline-variant, rgba(127, 127, 127, 0.35)));
+                border-block-start: 1px solid var(--video-proxy-menu-divider);
+                border-image: linear-gradient(
+                    to right,
+                    transparent 12px,
+                    var(--video-proxy-menu-divider) 12px calc(100% - 12px),
+                    transparent calc(100% - 12px)
+                ) 1 0;
+            }
+        `;
+        document.documentElement.append(menuStyle);
+
+
         function hasActiveProxy() {
             return Array.from(proxiedVideos.values()).some(state => state.isProxied && state.originalVideo.isConnected);
         }
@@ -2538,7 +2555,7 @@
         const id = 'org.jellyfin.android.exoplayer';
         const performanceId = 'org.jellyfin.android.exoplayer.output';
         const sourceUrlLabel = label('Source URL', '实际 URL', '實際 URL');
-        let longPress = null;
+        let urlDialog = null;
         let performancePublished = null;
         let lastWarning = -Infinity;
         let syncFrame = null;
@@ -2607,47 +2624,109 @@
             }
             .videoProxyPlaybackInfo .playerStats-stat-label { flex-shrink: 0; }
             .videoProxyPlayerStats .videoProxyUrlValue {
-                overflow: hidden;
-                white-space: nowrap;
-                overflow-wrap: normal;
-                word-break: normal;
-                user-select: none;
-                -webkit-user-select: none;
-                -webkit-touch-callout: none;
-                cursor: pointer;
                 flex: 1;
+                overflow: hidden;
+            }
+            .videoProxyUrlButton {
+                display: block;
+                width: 100%;
+                padding: 0;
+                border: 0;
+                background: transparent;
+                font: inherit;
+                color: inherit;
                 direction: ltr;
                 text-align: left;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                cursor: pointer;
             }
-            .videoProxyPlayerStats .videoProxyUrlTrack {
-                width: max-content;
-                display: inline-flex;
+            .videoProxyUrlDialog {
+                box-sizing: border-box;
+                width: min(calc(100vw - 48px), 460px);
+                max-width: calc(100vw - 32px);
+                max-height: 85vh;
+                padding: 0;
+                border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant, #3d4951) 45%, transparent);
+                border-radius: 28px;
+                background: var(--md-sys-color-surface-container-high, #252a31);
+                color: var(--md-sys-color-on-surface, #e1e6ec);
+                box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+                overflow: hidden;
+            }
+            .videoProxyUrlDialog::backdrop { background: rgba(0, 0, 0, .55); }
+            .videoProxyUrlDialogSurface {
+                display: flex;
+                flex-direction: column;
+                max-height: 85vh;
+                padding: 24px;
+                box-sizing: border-box;
+            }
+            .videoProxyUrlDialogTitle {
+                margin: 0 0 16px;
+                font-size: 1.25rem;
+                font-weight: 500;
+                line-height: 1.3;
+                color: var(--md-sys-color-on-surface, #e1e6ec);
+            }
+            .videoProxyUrlDialogBody {
+                flex: 1 1 auto;
+                min-height: 0;
+                margin: 0;
+                padding: 12px 14px;
+                border-radius: 16px;
+                border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant, #3d4951) 50%, transparent);
+                background: var(--md-sys-color-surface-container, #1d2228);
+                color: var(--md-sys-color-on-surface-variant, #bec8d0);
+                font-family: ui-monospace, 'Roboto Mono', monospace;
+                font-size: 0.875rem;
+                line-height: 1.5;
+                max-height: 45vh;
+                overflow-y: auto;
+                overflow-wrap: anywhere;
+                white-space: pre-wrap;
+                user-select: text;
+                -webkit-user-select: text;
+            }
+            .videoProxyUrlDialogActions {
+                display: flex;
+                justify-content: flex-end;
                 align-items: center;
-                white-space: nowrap;
-                will-change: transform;
+                gap: 8px;
+                margin-top: 20px;
+                flex-shrink: 0;
             }
-            .videoProxyPlayerStats .videoProxyUrlText {
-                display: inline-block;
-                white-space: nowrap;
+            .videoProxyUrlDialog button {
+                min-height: 40px;
+                padding: 0 16px;
+                border: 0;
+                border-radius: 9999px;
+                background: transparent;
+                color: var(--md-sys-color-primary, #7dd5f3);
+                font: inherit;
+                font-size: 0.875rem;
+                font-weight: 500;
+                letter-spacing: 0.01em;
+                cursor: pointer;
+                -webkit-tap-highlight-color: transparent;
             }
-            .videoProxyPlayerStats .videoProxyUrlClone {
-                display: none;
+            .videoProxyUrlDialog button:hover,
+            .videoProxyUrlDialog button:active {
+                background: color-mix(in srgb, var(--md-sys-color-primary, #7dd5f3) 12%, transparent);
             }
-            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlText {
-                margin-inline-end: 3em;
+            .videoProxyUrlDialog button.videoProxyUrlDialogPrimary {
+                background: var(--md-sys-color-primary-container, #004d63);
+                color: var(--md-sys-color-on-primary-container, #b9eaff);
+                padding: 0 20px;
             }
-            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlClone {
-                display: inline-block;
+            .videoProxyUrlDialog button.videoProxyUrlDialogPrimary:hover,
+            .videoProxyUrlDialog button.videoProxyUrlDialogPrimary:active {
+                background: color-mix(in srgb, var(--md-sys-color-on-primary-container, #b9eaff) 12%, var(--md-sys-color-primary-container, #004d63));
             }
-            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlTrack {
-                animation: videoProxyUrlScroll var(--vp-marquee-duration, 12s) linear infinite;
-            }
-            .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlPaused .videoProxyUrlTrack {
-                animation-play-state: paused;
-            }
-            @keyframes videoProxyUrlScroll {
-                0% { transform: translateX(0); }
-                100% { transform: translateX(-50%); }
+            .videoProxyUrlDialog button:focus-visible {
+                outline: 2px solid var(--md-sys-color-primary, #7dd5f3);
+                outline-offset: 2px;
             }
             .playerStats .videoProxyBrowserStat { display: none !important; }
             @media (orientation: landscape) {
@@ -2666,11 +2745,8 @@
         `;
         document.documentElement.appendChild(style);
 
-        let scrollingUrl = '';
-        let scrollStartedAt = 0;
-
         function clearPanel() {
-            scrollingUrl = '';
+            urlDialog?.close();
             panel?.classList.remove('videoProxyPlayerStats');
             panel?.style.removeProperty('--vp-safe-left');
             panel?.style.removeProperty('--vp-safe-right');
@@ -2826,50 +2902,64 @@
         function updateUrlElement(element, url) {
             if (!element || !url) return;
             element.classList.add('videoProxyUrlValue');
-            element.dataset.copyValue = url;
-            let track = element.querySelector('.videoProxyUrlTrack');
-            if (!track || element.dataset.vpUrl !== url) {
-                element.dataset.vpUrl = url;
-                track = document.createElement('span');
-                track.className = 'videoProxyUrlTrack';
-                const primary = document.createElement('span');
-                primary.className = 'videoProxyUrlText';
-                primary.textContent = url;
-                const clone = document.createElement('span');
-                clone.className = 'videoProxyUrlText videoProxyUrlClone';
-                clone.setAttribute('aria-hidden', 'true');
-                clone.textContent = url;
-                track.append(primary, clone);
-                element.replaceChildren(track);
+            let button = element.querySelector('.videoProxyUrlButton');
+            if (!button) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'videoProxyUrlButton';
+                button.setAttribute('aria-haspopup', 'dialog');
+                button.addEventListener('click', event => {
+                    event.stopPropagation();
+                    showUrlDialog(button.textContent);
+                });
+                element.replaceChildren(button);
             }
-            const containerWidth = element.clientWidth;
-            if (containerWidth <= 0) return;
-            const primary = track.firstElementChild;
-            if (!primary) return;
-            const wasMarquee = element.classList.contains('videoProxyUrlMarquee');
-            const textWidth = primary.getBoundingClientRect().width;
-            const overflow = textWidth > containerWidth + 1;
-            if (overflow) {
-                if (!wasMarquee) element.classList.add('videoProxyUrlMarquee');
-                const duration = Math.max(1, track.offsetWidth / 2 / 45);
-                // Jellyfin replaces the stats rows on refresh. Resume at the same scrolling position.
-                if (integration && !track.style.animationDelay) {
-                    const now = performance.now();
-                    if (scrollingUrl !== url) {
-                        scrollingUrl = url;
-                        scrollStartedAt = now;
-                    }
-                    track.style.animationDelay = '-' + ((now - scrollStartedAt) % (duration * 1000)) + 'ms';
-                }
-                const current = parseFloat(element.style.getPropertyValue('--vp-marquee-duration')) || 0;
-                if (Math.abs(duration - current) > 0.2) {
-                    element.style.setProperty('--vp-marquee-duration', `${duration.toFixed(2)}s`);
-                }
-            } else if (wasMarquee) {
-                element.classList.remove('videoProxyUrlMarquee');
-                element.style.removeProperty('--vp-marquee-duration');
-                track.style.removeProperty('animation-delay');
-            }
+            if (button.textContent !== url) button.textContent = url;
+        }
+
+        function showUrlDialog(url) {
+            if (urlDialog?.open) return;
+            const dialog = document.createElement('dialog');
+            dialog.className = 'videoProxyUrlDialog';
+            const surface = document.createElement('div');
+            surface.className = 'videoProxyUrlDialogSurface';
+            const title = document.createElement('h2');
+            title.id = 'videoProxyUrlDialogTitle';
+            title.className = 'videoProxyUrlDialogTitle';
+            title.textContent = sourceUrlLabel;
+            dialog.setAttribute('aria-labelledby', title.id);
+            const value = document.createElement('p');
+            value.className = 'videoProxyUrlDialogBody';
+            value.dir = 'ltr';
+            value.textContent = url;
+            const actions = document.createElement('div');
+            actions.className = 'videoProxyUrlDialogActions';
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.textContent = label('Close', '关闭', '關閉');
+            close.onclick = () => dialog.close();
+            const copy = document.createElement('button');
+            copy.type = 'button';
+            copy.className = 'videoProxyUrlDialogPrimary';
+            copy.textContent = label('Copy URL', '复制 URL', '複製 URL');
+            copy.onclick = () => {
+                copyValue(url);
+                dialog.close();
+            };
+            actions.append(close, copy);
+            surface.append(title, value, actions);
+            dialog.append(surface);
+            dialog.addEventListener('click', event => {
+                event.stopPropagation();
+                if (event.target === dialog) dialog.close();
+            });
+            dialog.addEventListener('close', () => {
+                dialog.remove();
+                if (urlDialog === dialog) urlDialog = null;
+            });
+            (document.fullscreenElement || document.body).append(dialog);
+            urlDialog = dialog;
+            dialog.showModal();
         }
 
         function enhanceUrlRow(root, url) {
@@ -2882,13 +2972,6 @@
             }
         }
 
-        function cancelLongPress() {
-            if (!longPress) return;
-            clearTimeout(longPress.timer);
-            longPress.element.classList.remove('videoProxyUrlPaused');
-            longPress = null;
-        }
-
         function copyValue(text) {
             if (!text) return;
             if (typeof bridge.copyText === 'function') {
@@ -2896,32 +2979,6 @@
                 return;
             }
             navigator.clipboard?.writeText?.(text).catch(() => {});
-        }
-
-        function onUrlPointerDown(event) {
-            const target = event.target?.closest?.('.videoProxyUrlValue');
-            if (!target || event.button > 0) return;
-            cancelLongPress();
-            const text = target.dataset.copyValue || target.dataset.vpUrl || '';
-            if (!text) return;
-            target.classList.add('videoProxyUrlPaused');
-            const timer = setTimeout(() => {
-                const copied = longPress?.text;
-                cancelLongPress();
-                if (copied) copyValue(copied);
-            }, 500);
-            longPress = { element: target, text, x: event.clientX, y: event.clientY, timer };
-        }
-
-        function onUrlPointerMove(event) {
-            if (!longPress) return;
-            if (Math.hypot(event.clientX - longPress.x, event.clientY - longPress.y) > 10) {
-                cancelLongPress();
-            }
-        }
-
-        function onUrlContextMenu(event) {
-            if (event.target?.closest?.('.videoProxyUrlValue')) event.preventDefault();
         }
 
         function row(parent, name, value, header = false) {
@@ -3155,11 +3212,6 @@
         function attachListeners() {
             document.addEventListener('videoproxychange', scheduleSync);
             document.addEventListener('visibilitychange', visibilityChanged);
-            document.addEventListener('pointerdown', onUrlPointerDown, true);
-            document.addEventListener('pointermove', onUrlPointerMove, true);
-            document.addEventListener('pointerup', cancelLongPress, true);
-            document.addEventListener('pointercancel', cancelLongPress, true);
-            document.addEventListener('contextmenu', onUrlContextMenu, true);
             resetEvents.forEach(event => document.addEventListener(event, playbackInterrupted, true));
             window.addEventListener('jellyfin-player-integration-ready', connect);
         }
@@ -3171,14 +3223,8 @@
         });
         window.addEventListener('pagehide', () => {
             suspended = true;
-            cancelLongPress();
             document.removeEventListener('videoproxychange', scheduleSync);
             document.removeEventListener('visibilitychange', visibilityChanged);
-            document.removeEventListener('pointerdown', onUrlPointerDown, true);
-            document.removeEventListener('pointermove', onUrlPointerMove, true);
-            document.removeEventListener('pointerup', cancelLongPress, true);
-            document.removeEventListener('pointercancel', cancelLongPress, true);
-            document.removeEventListener('contextmenu', onUrlContextMenu, true);
             resetEvents.forEach(event => document.removeEventListener(event, playbackInterrupted, true));
             window.removeEventListener('jellyfin-player-integration-ready', connect);
             if (syncFrame !== null) cancelAnimationFrame(syncFrame);
