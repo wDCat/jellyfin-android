@@ -167,11 +167,17 @@ internal class MaterialControls(
         val surface = GradientDrawable().apply {
             setColor(theme.getInt("container"))
             val r = dp(28).toFloat()
-            if (grid) cornerRadius = r else cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            if (grid) {
+                cornerRadius = r
+                setStroke(dp(1), theme.getInt("outlineVariant"))
+            } else {
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
         }
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(if (grid) 14 else 20))
+            val side = dp(if (grid) 14 else 12)
+            setPadding(side, dp(10), side, dp(if (grid) 14 else 20))
             layoutDirection = if (data.optBoolean("rtl")) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
         column.addView(View(context).apply {
@@ -198,8 +204,10 @@ internal class MaterialControls(
         var row = column
         for (index in 0 until items.length()) {
             if (grid && index % 3 == 0) {
-                row = LinearLayout(context).apply { weightSum = 3f }
-                column.addView(row, MATCH_PARENT, WRAP_CONTENT)
+                row = libraryRow()
+                column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (index > 0) topMargin = dp(10)
+                })
             }
             val item = items.getJSONObject(index)
             val cell = choice(item, theme, grid)
@@ -207,8 +215,13 @@ internal class MaterialControls(
                 selection = index
                 sheet.dismiss()
             }
-            if (grid) row.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            else row.addView(cell, MATCH_PARENT, WRAP_CONTENT)
+            if (grid) {
+                row.addView(cell, LinearLayout.LayoutParams(0, 0).apply {
+                    if (row.childCount > 0) marginStart = dp(10)
+                })
+            } else {
+                row.addView(cell, MATCH_PARENT, WRAP_CONTENT)
+            }
         }
         val scroll = NestedScrollView(context).apply {
             background = surface
@@ -251,6 +264,24 @@ internal class MaterialControls(
         reply("shown", id, 0)
     }
 
+    // Keep all three columns centered, including the empty slots in the last row.
+    private fun libraryRow() = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val rowWidth = MeasureSpec.getSize(widthMeasureSpec)
+            val gaps = 2 * dp(10)
+            val size = ((rowWidth - gaps) / 3).coerceIn(0, dp(104))
+            val inset = ((rowWidth - 3 * size - gaps) / 2).coerceAtLeast(0)
+            setPadding(inset, 0, inset, 0)
+            for (index in 0 until childCount) {
+                getChildAt(index).layoutParams.apply {
+                    width = size
+                    height = size
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
     // Use the same ligatures and FILL axis as the Web Material 3 library sheet.
     private fun libraryIcon(name: String, selected: Boolean, tint: Int): Drawable? {
         val symbol = when (name) {
@@ -273,32 +304,48 @@ internal class MaterialControls(
         }.toDrawable(context.resources)
     }
 
-    private fun choice(item: JSONObject, theme: JSONObject, grid: Boolean) = TextView(context).apply {
+    private fun choice(item: JSONObject, theme: JSONObject, grid: Boolean): View {
         val selected = item.optBoolean("selected")
-        val tint = theme.getInt(if (selected) "onAccent" else "text")
-        text = (if (selected && !grid) "✓  " else "") + item.getString("label").take(400)
-        textSize = if (grid) 14f else 16f
-        gravity = if (grid) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
-        minHeight = dp(if (grid) 88 else 52)
-        setPadding(dp(if (grid) 4 else 16), dp(10), dp(if (grid) 4 else 8), dp(10))
-        setTextColor(tint)
-        isSelected = selected
-        if (grid) {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP)
-            val icon = libraryIcon(item.optString("icon"), selected, tint)
-            icon?.setBounds(0, 0, dp(24), dp(24))
-            setCompoundDrawables(null, icon, null, null)
-            compoundDrawablePadding = dp(6)
+        val tint = theme.getInt(if (grid || selected) "onAccent" else "text")
+        val label = TextView(context).apply {
+            text = (if (selected && !grid) "✓  " else "") + item.getString("label").take(400)
+            setTextColor(tint)
+            if (grid) {
+                gravity = Gravity.CENTER
+                textSize = 13f
+                includeFontPadding = false
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP)
+                val icon = libraryIcon(item.optString("icon"), selected, tint)
+                icon?.setBounds(0, 0, dp(24), dp(24))
+                setCompoundDrawables(null, icon, null, null)
+                compoundDrawablePadding = dp(6)
+            } else {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textSize = 16f
+                minHeight = dp(52)
+                setPadding(dp(16), dp(10), dp(8), dp(10))
+            }
         }
+        val cell = if (grid) {
+            FrameLayout(context).apply {
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                addView(label, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            }
+        } else {
+            label
+        }
+        cell.isSelected = selected
         val fill = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
-            setColor(if (selected) theme.getInt("accent") else Color.TRANSPARENT)
+            cornerRadius = dp(if (grid) 16 else 20).toFloat()
+            setColor(if (grid || selected) theme.getInt("accent") else Color.TRANSPARENT)
+            if (grid) setStroke(dp(1), theme.getInt(if (selected) "primary" else "outlineVariant"))
         }
-        background = android.graphics.drawable.RippleDrawable(
+        cell.background = android.graphics.drawable.RippleDrawable(
             ColorStateList.valueOf((tint and 0xffffff) or 0x25000000), fill, null,
         )
+        return cell
     }
 
     fun dismiss(id: Int? = null) {

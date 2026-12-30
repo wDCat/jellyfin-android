@@ -38,6 +38,8 @@
             container: color('surface-container-high', 0x2b2930),
             text: color('on-surface', 0xe6e0e9),
             muted: color('on-surface-variant', 0xcac4d0),
+            outlineVariant: color('outline-variant', 0x49454f),
+            primary: color('primary', 0xd0bcff),
             accent: color('secondary-container', 0x4a4458),
             onAccent: color('on-secondary-container', 0xe8def8)
         };
@@ -338,6 +340,12 @@
         /* The native sheet draws this strip at its original viewport coordinates. */
         :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent) .appfooter.musicFooter {
             translate: none !important;
+        }
+        /* The Material 3 episode grid overrides background-size to cover, which
+           freezes the shimmer gradient into a static bar on episode placeholders. */
+        :root[data-theme="material3"] :is(#itemDetailPage, .episodePreviewOverlay).episodePreview .previewEpisode .listItemImage {
+            background-image: none !important;
+            animation: none !important;
         }
     `;
     document.head.appendChild(css);
