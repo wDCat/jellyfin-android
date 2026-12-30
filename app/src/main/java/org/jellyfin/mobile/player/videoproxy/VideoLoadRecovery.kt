@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.jellyfin.mobile.network.webdav.WebDavFailure
+import org.jellyfin.mobile.network.webdav.webDavMessage
 import org.jellyfin.mobile.R
 
 /** One recovery budget per overlay and source. A brief READY transition may still be a broken stream. */
@@ -59,6 +61,7 @@ internal class VideoLoadRecovery(
         val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         val playback = error as? PlaybackException
         val transient = when {
+            causes.any { it is WebDavFailure } -> false
             status != null -> status in listOf(408, 429) || status in 500..599
             playback == null -> true
             else -> playback.errorCode in listOf(
@@ -75,6 +78,7 @@ internal class VideoLoadRecovery(
         val limit = when {
             interrupted && transient -> retryDelaysMs.size
             transient -> 3
+            player.webDav != null -> 0
             interrupted && playback.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> 2
             else -> 0
         }
@@ -93,7 +97,9 @@ internal class VideoLoadRecovery(
             return
         }
 
-        stopped(player, host.context.getString(R.string.video_load_failed), diagnostics(causes, status, playback), retry)
+        val title = player.webDav?.let { error.webDavMessage(host.context, it.name) }
+            ?: host.context.getString(R.string.video_load_failed)
+        stopped(player, title, diagnostics(causes, status, playback), retry)
     }
 
     private fun diagnostics(causes: List<Throwable>, status: Int?, playback: PlaybackException?): String =

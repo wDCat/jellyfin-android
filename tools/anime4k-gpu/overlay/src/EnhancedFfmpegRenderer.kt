@@ -102,7 +102,7 @@ internal class EnhancedFfmpegRenderer(
     private fun routeOutput() {
         val f = format
         val info = outputInfo()
-        if (failed || f == null || info == null) {
+        if (failed || effects.isEmpty() || f == null || info == null) {
             detach()
             super.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, target)
             return

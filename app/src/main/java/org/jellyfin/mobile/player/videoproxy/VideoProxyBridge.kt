@@ -1,9 +1,14 @@
 package org.jellyfin.mobile.player.videoproxy
 
+import android.content.res.Resources
 import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import kotlinx.coroutines.channels.Channel
+import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
+import org.jellyfin.mobile.network.webdav.WebDavMountResolver
+import org.jellyfin.mobile.player.VideoDecodingMode
+import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 
@@ -16,6 +21,8 @@ import timber.log.Timber
 class VideoProxyBridge(
     private val appPreferences: AppPreferences,
     private val videoProxyEventChannel: Channel<VideoProxyEvent>,
+    private val webDav: WebDavMountResolver,
+    private val resources: Resources,
 ) {
     private companion object {
         const val MAX_COPY_TEXT_LENGTH = 16384
@@ -27,12 +34,51 @@ class VideoProxyBridge(
     fun isEnabled(): Boolean = appPreferences.videoProxyEnabled
 
     @JavascriptInterface
+    fun isWebDavAlias(url: String): Boolean = webDav.match(url) != null
+
+    @JavascriptInterface
     fun supportsGpuMenu(): Boolean = OverlayTrial.available
 
     @JavascriptInterface
     fun setGpuEnhancement(videoId: String, revision: Int, plan: String) {
         if (!OverlayTrial.available || videoId.length > 256 || plan.length > 65536) return
         videoProxyEventChannel.trySend(VideoProxyEvent.SetEnhancement(videoId, revision, plan))
+    }
+
+    @JavascriptInterface
+    fun getOverlaySettings(): String = JSONObject().apply {
+        put("mode", appPreferences.videoProxyDecodingMode.name)
+        put("modes", JSONArray(VideoDecodingMode.entries.map { mode ->
+            JSONObject().apply {
+                put("id", mode.name)
+                put("title", resources.getString(mode.titleRes))
+                put("summary", resources.getString(mode.summaryRes))
+            }
+        }))
+        put("volume", appPreferences.videoProxyVolume)
+        put("maxVolume", AppPreferences.MAX_VIDEO_PROXY_VOLUME)
+        put("volumeHelp", resources.getString(R.string.pref_video_proxy_volume_summary))
+        put("muted", resources.getString(R.string.pref_video_proxy_volume_muted))
+        put("reduced", resources.getString(R.string.pref_video_proxy_volume_reduced))
+        put("normal", resources.getString(R.string.pref_video_proxy_volume_normal))
+        put("boosted", resources.getString(R.string.pref_video_proxy_volume_boost))
+    }.toString()
+
+    @JavascriptInterface
+    fun setDecodingMode(videoId: String, value: String) {
+        val mode = VideoDecodingMode.entries.firstOrNull { it.name == value } ?: return
+        videoProxyEventChannel.trySend(VideoProxyEvent.SetDecodingMode(videoId, mode))
+    }
+
+    @JavascriptInterface
+    fun setVolumeBoost(videoId: String, percent: Int) {
+        if (percent !in 0..AppPreferences.MAX_VIDEO_PROXY_VOLUME) return
+        videoProxyEventChannel.trySend(VideoProxyEvent.SetVolumeBoost(videoId, percent))
+    }
+
+    @JavascriptInterface
+    fun showDecodingMode() {
+        videoProxyEventChannel.trySend(VideoProxyEvent.ShowDecodingMode)
     }
 
     @JavascriptInterface
@@ -51,7 +97,7 @@ class VideoProxyBridge(
      * Check if hardware decoding is preferred.
      */
     @JavascriptInterface
-    fun isHardwareDecodingEnabled(): Boolean = appPreferences.videoProxyHardwareDecoding
+    fun isHardwareDecodingEnabled(): Boolean = appPreferences.videoProxyDecodingMode != VideoDecodingMode.FORCE_SOFTWARE
 
     /**
      * Called when a video element is created and needs to be proxied.
@@ -80,7 +126,7 @@ class VideoProxyBridge(
      */
     @JavascriptInterface
     fun setSource(videoId: String, src: String) {
-        Timber.d("Set source for $videoId: $src")
+        Timber.d("Set source for $videoId")
         videoProxyEventChannel.trySend(VideoProxyEvent.SetSource(videoId, src))
     }
 
@@ -113,6 +159,11 @@ class VideoProxyBridge(
     fun seek(videoId: String, timeMs: Long) {
         Timber.d("Seek video $videoId to $timeMs ms")
         videoProxyEventChannel.trySend(VideoProxyEvent.Seek(videoId, timeMs))
+    }
+
+    @JavascriptInterface
+    fun seekFromSlider(videoId: String, timeMs: Long) {
+        videoProxyEventChannel.trySend(VideoProxyEvent.Seek(videoId, timeMs, fromSlider = true))
     }
 
     /**
@@ -281,7 +332,7 @@ class VideoProxyBridge(
             url.contains("TranscodingContainer=")
         )
         val shouldProxy = !isTranscoding && appPreferences.videoProxyEnabled
-        Timber.d("Should proxy URL: $shouldProxy (isTranscoding=$isTranscoding) - $url")
+        Timber.d("Should proxy URL: $shouldProxy (isTranscoding=$isTranscoding)")
         return shouldProxy
     }
 }
@@ -302,6 +353,9 @@ data class VideoBounds(
  * Sealed class representing events from JavaScript to native.
  */
 sealed class VideoProxyEvent {
+    data class SetDecodingMode(val videoId: String, val mode: VideoDecodingMode) : VideoProxyEvent()
+    data class SetVolumeBoost(val videoId: String, val percent: Int) : VideoProxyEvent()
+    data object ShowDecodingMode : VideoProxyEvent()
     data object ShowVolumeControl : VideoProxyEvent()
     data class CopyText(val text: String) : VideoProxyEvent()
     data class SetEnhancement(val videoId: String, val revision: Int, val plan: String) : VideoProxyEvent()
@@ -310,7 +364,7 @@ sealed class VideoProxyEvent {
     data class SetSource(val videoId: String, val src: String) : VideoProxyEvent()
     data class Play(val videoId: String) : VideoProxyEvent()
     data class Pause(val videoId: String) : VideoProxyEvent()
-    data class Seek(val videoId: String, val timeMs: Long) : VideoProxyEvent()
+    data class Seek(val videoId: String, val timeMs: Long, val fromSlider: Boolean = false) : VideoProxyEvent()
     data class SetVolume(val videoId: String, val volume: Float) : VideoProxyEvent()
     data class SetPlaybackRate(val videoId: String, val rate: Float) : VideoProxyEvent()
     data class UpdateBounds(val videoId: String, val bounds: VideoBounds) : VideoProxyEvent()

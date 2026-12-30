@@ -26,6 +26,7 @@ import androidx.core.view.updatePadding
 import androidx.annotation.StringRes
 import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.add
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewFeature
 import com.google.android.material.color.MaterialColors
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.mobile.BuildConfig
+import org.jellyfin.mobile.MainActivity
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.app.StorageManager
@@ -40,6 +42,8 @@ import org.jellyfin.mobile.databinding.FragmentSettingsBinding
 import org.jellyfin.mobile.downloads.DownloadMethod
 import org.jellyfin.mobile.network.HostsParser
 import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.webdav.WebDavMountStore
+import org.jellyfin.mobile.player.VideoDecodingMode
 import org.jellyfin.mobile.player.videoproxy.GpuBenchmark
 import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkPreset
 import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkTier
@@ -55,9 +59,23 @@ import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.koin.android.ext.android.inject
 import com.google.android.material.R as MaterialR
 
+private const val PAGE_ARG = "settingsPage"
+private const val MOUNT_ARG = "webDavMount"
+
 class SettingsFragment : Fragment() {
+    private enum class Page(@StringRes val title: Int) {
+        HOME(R.string.activity_name_settings),
+        NETWORK(R.string.pref_category_network),
+        WEBDAV(R.string.webdav_mounts),
+        WEBDAV_EDIT(R.string.webdav_edit),
+        VIDEO(R.string.pref_category_video_player),
+        STORAGE(R.string.pref_downloads_and_cache),
+    }
+
+    private val page by lazy { arguments?.getString(PAGE_ARG)?.let { Page.valueOf(it) } ?: Page.HOME }
     private val appPreferences: AppPreferences by inject()
     private val socks5Proxy: Socks5Proxy by inject()
+    private val webDavStore: WebDavMountStore by inject()
     private val storageManager: StorageManager by inject()
     private val webViewImageCache: WebViewImageCache by inject()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
@@ -71,8 +89,6 @@ class SettingsFragment : Fragment() {
         Constants.PREF_SOCKS5_PROXY_USERNAME,
         Constants.PREF_SOCKS5_PROXY_PASSWORD,
         Constants.PREF_SOCKS5_PROXY_IP_RULES,
-        Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER,
-        Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM,
     )
     private val socks5PreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in socks5PreferenceKeys) {
@@ -92,11 +108,17 @@ class SettingsFragment : Fragment() {
         val binding = FragmentSettingsBinding.inflate(localInflater, container, false)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
             val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            binding.root.updatePadding(left = insets.left, right = insets.right, bottom = insets.bottom)
+            val bottom = if (page == Page.WEBDAV_EDIT) {
+                maxOf(insets.bottom, windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+            } else insets.bottom
+            binding.root.updatePadding(left = insets.left, right = insets.right, bottom = bottom)
             binding.appBar.updatePadding(top = insets.top)
             windowInsets
         }
 
+        binding.toolbar.setTitle(
+            if (page == Page.WEBDAV_EDIT && arguments?.getString(MOUNT_ARG) == null) R.string.webdav_add else page.title,
+        )
         binding.toolbar.setNavigationOnClickListener { requireActivity().onBackPressedDispatcher.onBackPressed() }
         binding.scrollView.setOnScrollChangeListener(NestedScrollView.OnScrollChangeListener { _, _, y, _, oldY ->
             if ((y > 0) != (oldY > 0)) {
@@ -111,20 +133,35 @@ class SettingsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        checkNotNull(settingsList).buildSettings()
-        appPreferences.registerListener(socks5PreferenceListener)
-        refreshStorageLocation()
-        refreshImageCacheSize()
+        with(checkNotNull(settingsList)) {
+            when (page) {
+                Page.HOME -> buildHome()
+                Page.NETWORK -> {
+                    buildNetwork()
+                    viewLifecycleOwner.lifecycleScope.launch { webDavStore.changes.collect { refresh() } }
+                }
+                Page.WEBDAV -> WebDavSettings(this@SettingsFragment, this, webDavStore).list { id ->
+                    openPage(Page.WEBDAV_EDIT, id)
+                }
+                Page.WEBDAV_EDIT -> WebDavSettings(this@SettingsFragment, this, webDavStore).edit(arguments?.getString(MOUNT_ARG))
+                Page.VIDEO -> buildVideo()
+                Page.STORAGE -> buildStorage()
+            }
+            refresh()
+        }
+        if (page == Page.NETWORK) appPreferences.registerListener(socks5PreferenceListener)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStorageLocation()
-        refreshImageCacheSize()
+        if (page == Page.STORAGE) {
+            refreshStorageLocation()
+            refreshImageCacheSize()
+        }
     }
 
     override fun onDestroyView() {
-        appPreferences.unregisterListener(socks5PreferenceListener)
+        if (page == Page.NETWORK) appPreferences.unregisterListener(socks5PreferenceListener)
         settingsList?.dismissDialogs()
         settingsList = null
         super.onDestroyView()
@@ -144,68 +181,11 @@ class SettingsFragment : Fragment() {
         }
     }
 
-    private fun SettingsList.buildSettings() {
-        section(R.string.pref_category_network)
-        val proxyOverrideSupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
-        toggle(
-            Constants.PREF_CUSTOM_HOSTS_ENABLED,
-            R.string.pref_custom_hosts_enabled,
-            summaryRes = if (proxyOverrideSupported) R.string.pref_custom_hosts_summary else R.string.custom_hosts_webview_unsupported,
-            enabled = { proxyOverrideSupported },
-        )
-        action(
-            R.string.pref_custom_hosts_entries,
-            summary = { getText(R.string.pref_custom_hosts_entries_summary) },
-            onClick = { showHostsInputDialog() },
-        )
-        toggle(
-            Constants.PREF_SOCKS5_PROXY_ENABLED,
-            R.string.pref_socks5_proxy_enabled,
-            summaryRes = if (proxyOverrideSupported) R.string.pref_socks5_proxy_summary else R.string.socks5_proxy_webview_unsupported,
-            enabled = { proxyOverrideSupported },
-            onChange = { checked ->
-                if (checked && !appPreferences.hasSocks5ProxyConfig) {
-                    openSocks5ProxySettings(autoEnable = true)
-                }
-            },
-        )
-        action(
-            R.string.pref_socks5_proxy_config,
-            summary = {
-                val config = socks5Proxy.savedConfig
-                when {
-                    config == null -> getText(R.string.pref_socks5_proxy_not_configured)
-                    config.ipRules.isNotEmpty() -> getString(
-                        R.string.pref_socks5_proxy_summary_with_rules,
-                        config.toDisplaySummary(),
-                        config.ipRules.size,
-                    )
-                    else -> config.toDisplaySummary()
-                }
-            },
-            onClick = { openSocks5ProxySettings(autoEnable = false) },
-        )
-        toggle(
-            Constants.PREF_SOCKS5_PROXY_AUTO_DATA_SAVER,
-            R.string.pref_socks5_proxy_auto_data_saver,
-            summaryRes = if (proxyOverrideSupported) {
-                R.string.pref_socks5_proxy_auto_data_saver_summary
-            } else {
-                R.string.socks5_proxy_webview_unsupported
-            },
-            enabled = { proxyOverrideSupported },
-        )
-        toggle(
-            Constants.PREF_SOCKS5_PROXY_AUTO_PREFER_STRM,
-            R.string.pref_socks5_proxy_auto_prefer_strm,
-            summaryRes = if (proxyOverrideSupported) {
-                R.string.pref_socks5_proxy_auto_prefer_strm_summary
-            } else {
-                R.string.socks5_proxy_webview_unsupported
-            },
-            enabled = { proxyOverrideSupported },
-        )
-        addImageCacheSettings()
+    private fun SettingsList.buildHome() {
+        section(R.string.pref_settings_categories)
+        pageLink(Page.NETWORK, R.string.pref_network_summary)
+        pageLink(Page.VIDEO, R.string.pref_video_summary)
+        pageLink(Page.STORAGE, R.string.pref_storage_summary)
 
         section(R.string.pref_category_interface)
         toggle(
@@ -223,6 +203,102 @@ class SettingsFragment : Fragment() {
             summaryOnRes = R.string.pref_music_notification_always_dismissible_summary_on,
         )
 
+        if (BuildConfig.DEBUG) {
+            section(R.string.pref_category_developer)
+            toggle(
+                Constants.PREF_END_PROCESS_ON_EXIT,
+                R.string.pref_end_process_on_exit_title,
+                summaryRes = R.string.pref_end_process_on_exit_summary,
+                default = true,
+            )
+            toggle(
+                Constants.PREF_CLEAR_CACHE_ON_STARTUP,
+                R.string.pref_clear_cache_on_startup_title,
+                summaryRes = R.string.pref_clear_cache_on_startup_summary,
+                default = true,
+            )
+            toggle(
+                Constants.PREF_KEEP_IMAGE_CACHE_ON_STARTUP,
+                R.string.pref_keep_image_cache_on_startup_title,
+                summaryRes = R.string.pref_keep_image_cache_on_startup_summary,
+                enabled = { appPreferences.clearCacheOnStartup },
+            )
+        }
+    }
+
+    private fun SettingsList.pageLink(destination: Page, @StringRes summaryRes: Int) {
+        action(destination.title, summary = { getText(summaryRes) }, opensPage = true) { openPage(destination) }
+    }
+
+    private fun openPage(destination: Page, mountId: String? = null) {
+        val args = bundleOf(
+            PAGE_ARG to destination.name,
+            MOUNT_ARG to mountId,
+            WEB_SETTINGS_COLORS_ARG to arguments?.getString(WEB_SETTINGS_COLORS_ARG),
+        )
+        parentFragmentManager.beginTransaction()
+            .hide(this)
+            .add<SettingsFragment>(R.id.fragment_container, args = args)
+            .addToBackStack(null)
+            .commit()
+    }
+
+    private fun SettingsList.buildNetwork() {
+        section(R.string.pref_hosts_section)
+        val proxyOverrideSupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+        toggle(
+            Constants.PREF_CUSTOM_HOSTS_ENABLED,
+            R.string.pref_custom_hosts_enabled,
+            summaryRes = if (proxyOverrideSupported) R.string.pref_custom_hosts_summary else R.string.custom_hosts_webview_unsupported,
+            enabled = { proxyOverrideSupported },
+        )
+        action(
+            R.string.pref_custom_hosts_entries,
+            summary = { getText(R.string.pref_custom_hosts_entries_summary) },
+            onClick = { showHostsInputDialog() },
+        )
+
+        section(R.string.pref_proxy_section)
+        toggle(
+            Constants.PREF_SOCKS5_PROXY_ENABLED,
+            R.string.pref_socks5_proxy_enabled,
+            summaryRes = if (proxyOverrideSupported) R.string.pref_socks5_proxy_summary else R.string.socks5_proxy_webview_unsupported,
+            enabled = { proxyOverrideSupported },
+            onChange = { checked ->
+                if (checked && !appPreferences.hasSocks5ProxyConfig) {
+                    openSocks5ProxySettings(autoEnable = true)
+                } else if (appPreferences.hasSocks5ProxyConfig) {
+                    showSocks5RestartDialog()
+                }
+            },
+        )
+        action(
+            R.string.pref_socks5_proxy_config,
+            summary = {
+                val config = socks5Proxy.savedConfig
+                when {
+                    config == null -> getText(R.string.pref_socks5_proxy_not_configured)
+                    config.ipRules.isNotEmpty() -> getString(
+                        R.string.pref_socks5_proxy_summary_with_rules,
+                        config.toDisplaySummary(),
+                        config.ipRules.size,
+                    )
+                    else -> config.toDisplaySummary()
+                }
+            },
+            opensPage = true,
+            onClick = { openSocks5ProxySettings(autoEnable = false) },
+        )
+
+        section(R.string.webdav_section)
+        action(
+            R.string.webdav_mounts,
+            summary = { getString(R.string.webdav_summary, webDavStore.mounts.count { it.enabled }) },
+            opensPage = true,
+        ) { openPage(Page.WEBDAV) }
+    }
+
+    private fun SettingsList.buildVideo() {
         section(R.string.pref_category_video_player)
         choice(
             R.string.pref_video_player_type_title,
@@ -250,7 +326,9 @@ class SettingsFragment : Fragment() {
         addIntegratedPlayerSettings()
         addVideoProxySettings()
         addExternalPlayerSetting()
+    }
 
+    private fun SettingsList.buildStorage() {
         section(R.string.pref_category_downloads)
         choice(
             R.string.network_title,
@@ -267,21 +345,8 @@ class SettingsFragment : Fragment() {
             storageLocationPicker.launch(currentUri ?: storageManager.defaultStorageLocation)
         }
 
-        if (BuildConfig.DEBUG) {
-            section(R.string.pref_category_developer)
-            toggle(
-                Constants.PREF_END_PROCESS_ON_EXIT,
-                R.string.pref_end_process_on_exit_title,
-                summaryRes = R.string.pref_end_process_on_exit_summary,
-                default = true,
-            )
-            toggle(
-                Constants.PREF_CLEAR_CACHE_ON_STARTUP,
-                R.string.pref_clear_cache_on_startup_title,
-                summaryRes = R.string.pref_clear_cache_on_startup_summary,
-                default = true,
-            )
-        }
+        section(R.string.pref_image_cache)
+        addImageCacheSettings()
     }
 
     @Suppress("MagicNumber")
@@ -318,15 +383,22 @@ class SettingsFragment : Fragment() {
             },
             visible = { appPreferences.webViewImageCacheMaxSizeMb > 0 || (imageCacheSizeBytes ?: 0L) > 0L },
             onClick = {
-                viewLifecycleOwner.lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        webViewImageCache.clear()
-                    }
-                    refreshImageCacheSize()
-                    context?.toast(R.string.toast_webview_image_cache_cleared)
-                }
+                showDialog(
+                    newDialog(R.string.pref_webview_image_cache_clear_title)
+                        .setMessage(R.string.image_cache_clear_confirmation)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.image_cache_clear_action) { _, _ -> clearImageCache() },
+                )
             },
         )
+    }
+
+    private fun clearImageCache() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            withContext(Dispatchers.IO) { webViewImageCache.clear() }
+            refreshImageCacheSize()
+            context?.toast(R.string.toast_webview_image_cache_cleared)
+        }
     }
 
     private fun SettingsList.addIntegratedPlayerSettings() {
@@ -387,7 +459,10 @@ class SettingsFragment : Fragment() {
                 ),
             ),
             default = Constants.NETWORK_BUFFER_AUTO,
-            visible = integratedPlayerSelected,
+            visible = {
+                integratedPlayerSelected() ||
+                    (appPreferences.videoPlayerType == VideoPlayerType.WEB_PLAYER && appPreferences.videoProxyEnabled)
+            },
         )
         val subtitleSettingsIntent = Intent(Settings.ACTION_CAPTIONING_SETTINGS)
         if (subtitleSettingsIntent.resolveActivity(requireContext().packageManager) != null) {
@@ -409,12 +484,12 @@ class SettingsFragment : Fragment() {
             summaryRes = R.string.pref_video_proxy_enabled_summary,
             visible = webPlayerSelected,
         )
-        toggle(
-            Constants.PREF_VIDEO_PROXY_HARDWARE_DECODING,
-            R.string.pref_video_proxy_hardware_decoding_title,
-            summaryRes = R.string.pref_video_proxy_hardware_decoding_summary,
-            default = true,
+        choice(
+            R.string.pref_video_proxy_decoding_mode,
+            options = VideoDecodingMode.entries.map { Option(it, it.titleRes, it.summaryRes) },
+            selected = { appPreferences.videoProxyDecodingMode },
             visible = videoProxyEnabled,
+            onSelect = { appPreferences.videoProxyDecodingMode = it },
         )
         addEnhancementSettings(videoProxyEnabled)
 
@@ -655,6 +730,17 @@ class SettingsFragment : Fragment() {
                 WEB_SETTINGS_COLORS_ARG to arguments?.getString(WEB_SETTINGS_COLORS_ARG),
                 Socks5ProxySettingsFragment.AUTO_ENABLE_ARG to autoEnable,
             ),
+        )
+    }
+
+    private fun SettingsList.showSocks5RestartDialog() {
+        showDialog(
+            newDialog(R.string.socks5_proxy_restart_dialog_title)
+                .setMessage(R.string.socks5_proxy_restart_dialog_message)
+                .setPositiveButton(R.string.socks5_proxy_restart_now) { _, _ ->
+                    (activity as? MainActivity)?.restartApp()
+                }
+                .setNegativeButton(R.string.socks5_proxy_restart_later, null),
         )
     }
 

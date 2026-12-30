@@ -1,6 +1,6 @@
 package org.jellyfin.mobile.player.videoproxy
 
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +22,7 @@ import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,8 +34,10 @@ import okhttp3.OkHttpClient
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.player.PlayerException
+import org.jellyfin.mobile.player.VideoDecodingMode
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.source.MediaSourceResolver
+import org.jellyfin.mobile.settings.withSettingsTheme
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.jellyfin.sdk.api.client.ApiClient
@@ -82,9 +85,14 @@ class VideoOverlayManager(
     private val fullscreenVideos = mutableSetOf<String>()
     private var eventJob: Job? = null
     private var released = false
-    private var volumeDialog: AlertDialog? = null
+    private var overlayDialog: Dialog? = null
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!released) when (key) {
+            Constants.PREF_VIDEO_PROXY_DECODING_MODE -> {
+                val mode = appPreferences.videoProxyDecodingMode
+                callJavaScript("onDecodingModeChanged")
+                players.values.forEach { it.updateDecodingMode(mode) }
+            }
             Constants.PREF_VIDEO_PROXY_VOLUME -> {
                 val volume = appPreferences.videoProxyVolume
                 players.values.forEach { it.setIndependentVolume(volume) }
@@ -174,6 +182,13 @@ class VideoOverlayManager(
     private fun handleEvent(event: VideoProxyEvent) {
         if (released) return
         when (event) {
+            is VideoProxyEvent.SetDecodingMode -> {
+                if (players.containsKey(event.videoId)) appPreferences.videoProxyDecodingMode = event.mode
+            }
+            is VideoProxyEvent.SetVolumeBoost -> {
+                if (players.containsKey(event.videoId)) appPreferences.videoProxyVolume = event.percent
+            }
+            VideoProxyEvent.ShowDecodingMode -> showDecodingMode()
             VideoProxyEvent.ShowVolumeControl -> showVolumeControl()
             is VideoProxyEvent.CopyText -> copyToClipboard(event.text)
             is VideoProxyEvent.SetEnhancement -> {
@@ -186,7 +201,7 @@ class VideoOverlayManager(
             is VideoProxyEvent.SetSource -> setVideoSource(event.videoId, event.src)
             is VideoProxyEvent.Play -> playVideo(event.videoId)
             is VideoProxyEvent.Pause -> pauseVideo(event.videoId)
-            is VideoProxyEvent.Seek -> seekVideo(event.videoId, event.timeMs)
+            is VideoProxyEvent.Seek -> seekVideo(event)
             is VideoProxyEvent.SetVolume -> setVideoVolume(event.videoId, event.volume)
             is VideoProxyEvent.SetPlaybackRate -> setVideoPlaybackRate(event.videoId, event.rate)
             is VideoProxyEvent.UpdateBounds -> updateVideoBounds(event.videoId, event.bounds)
@@ -238,7 +253,8 @@ class VideoOverlayManager(
         val player = VideoProxyPlayer(
             context = context,
             videoId = videoId,
-            preferHardwareDecoding = appPreferences.videoProxyHardwareDecoding,
+            decodingMode = appPreferences.videoProxyDecodingMode,
+            networkBuffer = appPreferences.exoPlayerNetworkBuffer,
             callback = this,
             mediaSourceFactory = mediaSourceFactory,
         )
@@ -335,8 +351,8 @@ class VideoOverlayManager(
         players.remove(videoId)?.release()
         if (bufferingVideos.remove(videoId)) refreshBitrateIndicator()
         if (players.isEmpty()) {
-            volumeDialog?.dismiss()
-            volumeDialog = null
+            overlayDialog?.dismiss()
+            overlayDialog = null
         }
         videoBounds.remove(videoId)
         videoVisibility.remove(videoId)
@@ -365,6 +381,12 @@ class VideoOverlayManager(
     }
 
     private fun prepareSource(videoId: String, player: VideoProxyPlayer, src: String) {
+        val webDav = mediaSourceResolver.webDav.match(src)
+        if (webDav != null) {
+            clearLoadStatus(videoId)
+            player.setSource(webDav.displayUrl, webDav)
+            return
+        }
         val url = openList.downloadUrl(src)
         if (url == null) {
             clearLoadStatus(videoId)
@@ -412,7 +434,13 @@ class VideoOverlayManager(
 
     private fun resolveSource(videoId: String, player: VideoProxyPlayer, itemId: String, mediaSourceId: String) {
         val itemUuid = itemId.toUUIDOrNull() ?: run {
-            callJavaScript("onError", videoId, MEDIA_ERR_SRC_NOT_SUPPORTED, "Invalid item ID")
+            callJavaScript(
+                "onError",
+                videoId,
+                MEDIA_ERR_SRC_NOT_SUPPORTED,
+                "Invalid item ID",
+                buildResolveErrorDetails("parse-item-id", itemId, mediaSourceId),
+            )
             return
         }
         player.beginResolution()
@@ -427,11 +455,17 @@ class VideoOverlayManager(
                     deviceProfile = profile,
                     maxStreamingBitrate = Int.MAX_VALUE,
                     autoOpenLiveStream = false,
+                    allowWebDav = true,
                 )
             }
             // A newer source, destroyed element or released view invalidates this result.
             if (!isActive || released || players[videoId] !== player) return@launch
             result.onSuccess { source ->
+                source.webDav?.let {
+                    clearLoadStatus(videoId)
+                    player.setSource(it.displayUrl, it)
+                    return@onSuccess
+                }
                 val directHttpPath = source.sourceInfo.path?.takeIf { path ->
                     source.sourceInfo.protocol == MediaProtocol.HTTP &&
                         source.sourceInfo.supportsDirectPlay &&
@@ -453,11 +487,13 @@ class VideoOverlayManager(
                     return@launch
                 }
                 clearLoadStatus(videoId)
+                val safeMessage = redactDiagnosticText(error.message).ifEmpty { error.javaClass.simpleName }
                 callJavaScript(
                     "onError",
                     videoId,
                     MEDIA_ERR_SRC_NOT_SUPPORTED,
-                    "Failed to resolve: " + (error.message ?: "Unknown error"),
+                    "Failed to resolve: $safeMessage",
+                    buildResolveErrorDetails("resolve-media-source", itemId, mediaSourceId, error),
                 )
             }
         }
@@ -484,15 +520,29 @@ class VideoOverlayManager(
     /**
      * Seek to position.
      */
-    private fun seekVideo(videoId: String, timeMs: Long) {
-        Timber.d("Seeking video $videoId to $timeMs ms")
-        players[videoId]?.seekTo(timeMs)
+    private fun seekVideo(event: VideoProxyEvent.Seek) {
+        Timber.d("Seeking video ${event.videoId} to ${event.timeMs} ms, slider=${event.fromSlider}")
+        players[event.videoId]?.seekTo(event.timeMs, event.fromSlider)
+    }
+
+    private fun showDecodingMode() {
+        if (players.isEmpty() || overlayDialog?.isShowing == true) return
+        val modes = VideoDecodingMode.entries
+        val labels = modes.map { context.getText(it.titleRes) }.toTypedArray()
+        overlayDialog = MaterialAlertDialogBuilder(context.withSettingsTheme(null))
+            .setTitle(R.string.pref_video_proxy_decoding_mode)
+            .setSingleChoiceItems(labels, modes.indexOf(appPreferences.videoProxyDecodingMode)) { dialog, index ->
+                dialog.dismiss()
+                appPreferences.videoProxyDecodingMode = modes[index]
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Show the overlay volume control without changing the system media volume. */
     private fun showVolumeControl() {
-        if (players.isEmpty() || volumeDialog?.isShowing == true) return
-        volumeDialog = showVideoProxyVolumeDialog(context, appPreferences) { volume ->
+        if (players.isEmpty() || overlayDialog?.isShowing == true) return
+        overlayDialog = showVideoProxyVolumeDialog(context, appPreferences) { volume ->
             players.values.forEach { it.setIndependentVolume(volume) }
         }
     }
@@ -790,8 +840,8 @@ class VideoOverlayManager(
         }
     }
 
-    override fun onError(videoId: String, errorCode: Int, errorMessage: String) {
-        callJavaScript("onError", videoId, errorCode, errorMessage)
+    override fun onError(videoId: String, errorCode: Int, errorMessage: String, details: JSONObject?) {
+        callJavaScript("onError", videoId, errorCode, errorMessage, details)
         updateBitrateIndicator(videoId, false)
     }
 
@@ -915,8 +965,8 @@ class VideoOverlayManager(
         pendingDestroy = null
         appPreferences.unregisterListener(preferenceListener)
         enhancementRequests.clear()
-        volumeDialog?.dismiss()
-        volumeDialog = null
+        overlayDialog?.dismiss()
+        overlayDialog = null
         eventJob?.cancel()
         recoveries.values.forEach { it.cancel() }
         recoveries.clear()

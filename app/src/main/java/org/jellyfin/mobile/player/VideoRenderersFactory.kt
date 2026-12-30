@@ -26,6 +26,7 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 @UnstableApi
 class VideoRenderersFactory(
     context: Context,
+    private val decodingMode: VideoDecodingMode,
     private val audioProcessor: AudioProcessor? = null,
     private val frameProcessingTiming: VideoFrameProcessingTiming? = null,
     private val decorateFfmpeg: (Renderer, (Surface, Long) -> Unit) -> Renderer = { renderer, _ -> renderer },
@@ -128,27 +129,50 @@ class VideoRenderersFactory(
         allowedVideoJoiningTimeMs: Long,
         out: ArrayList<Renderer>,
     ) {
+        // Limit only video renderers. Audio still needs extensions such as FFmpeg for AAC PCE.
+        val videoExtensions = when (decodingMode) {
+            VideoDecodingMode.FORCE_SOFTWARE -> EXTENSION_RENDERER_MODE_PREFER
+            VideoDecodingMode.PREFER_HARDWARE -> extensionRendererMode
+            VideoDecodingMode.FORCE_HARDWARE -> EXTENSION_RENDERER_MODE_OFF
+        }
+        val videoCodecs = MediaCodecSelector { mimeType, secure, tunneling ->
+            val codecs = mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
+            when (decodingMode) {
+                VideoDecodingMode.FORCE_SOFTWARE -> codecs.filter { it.softwareOnly }
+                VideoDecodingMode.PREFER_HARDWARE -> codecs.sortedByDescending { it.hardwareAccelerated }
+                VideoDecodingMode.FORCE_HARDWARE -> codecs.filter { it.hardwareAccelerated }
+            }
+        }
+        val firstVideoRenderer = out.size
         super.buildVideoRenderers(
             context,
-            extensionRendererMode,
-            mediaCodecSelector,
+            videoExtensions,
+            videoCodecs,
             enableDecoderFallback,
             eventHandler,
             eventListener,
             allowedVideoJoiningTimeMs,
             out,
         )
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) return
+        if (videoExtensions == EXTENSION_RENDERER_MODE_OFF) return
 
-        val index = if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) out.size - 1 else out.size
+        val index = if (videoExtensions == EXTENSION_RENDERER_MODE_PREFER) firstVideoRenderer else out.size
+        val threads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val ffmpeg = FfmpegVideoRenderer(
             allowedVideoJoiningTimeMs,
             eventHandler,
             eventListener,
             MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+            threads,
+            FFMPEG_VIDEO_BUFFER_COUNT,
+            FFMPEG_VIDEO_BUFFER_COUNT,
         )
         out.add(index, decorateFfmpeg(ffmpeg) { output, renderTimeMs ->
             eventHandler.post { eventListener.onRenderedFirstFrame(output, renderTimeMs) }
         })
+    }
+
+    private companion object {
+        const val FFMPEG_VIDEO_BUFFER_COUNT = 8
     }
 }

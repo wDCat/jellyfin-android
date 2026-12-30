@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.Switch
@@ -26,6 +27,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.slider.Slider
 import com.google.android.material.slider.TickVisibilityMode
+import org.jellyfin.mobile.R
 import org.jellyfin.mobile.databinding.DialogSettingsInputBinding
 import org.jellyfin.mobile.databinding.ItemSettingsBinding
 import kotlin.math.roundToInt
@@ -34,7 +36,7 @@ import com.google.android.material.R as MaterialR
 
 @Suppress("MagicNumber", "LongParameterList", "TooManyFunctions")
 internal class SettingsList(
-    private val container: LinearLayout,
+    val container: LinearLayout,
     private val preferences: SharedPreferences,
 ) {
     private val context = container.context
@@ -72,6 +74,14 @@ internal class SettingsList(
         container.addView(group, MATCH_PARENT, WRAP_CONTENT)
     }
 
+    fun rowContainer() = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        dividerDrawable = group.dividerDrawable?.constantState?.newDrawable()
+        dividerPadding = group.dividerPadding
+        showDividers = group.showDividers
+        group.addView(this, MATCH_PARENT, WRAP_CONTENT)
+    }
+
     fun refresh() {
         bindings.forEach { it() }
     }
@@ -81,9 +91,14 @@ internal class SettingsList(
         summary: () -> CharSequence? = { null },
         visible: () -> Boolean = { true },
         enabled: () -> Boolean = { true },
+        opensPage: Boolean = false,
         onClick: () -> Unit,
     ) {
         val row = createRow(titleRes, group)
+        if (opensPage) {
+            val chevron = ImageView(context).apply { setImageResource(R.drawable.ic_settings_chevron) }
+            row.root.addView(chevron, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(12) })
+        }
         row.root.setOnClickListener { onClick() }
         bindRow(row.root, visible) {
             row.setSummary(summary())

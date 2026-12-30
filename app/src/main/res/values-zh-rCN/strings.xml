@@ -191,6 +191,16 @@
     <string name="download_location_not_set_description">如需下载媒体，请选择用于存储媒体文件的文件夹。</string>
     <string name="download_location_inaccessible">无法访问下载地址</string>
     <string name="download_location_inaccessible_description">当前选择的下载位置已无法访问。请选择其他文件夹以继续下载。</string>
+    <string name="pref_settings_categories">设置分类</string>
+    <string name="pref_network_summary">自定义 hosts、SOCKS5 代理与 WebDAV 网盘</string>
+    <string name="pref_video_summary">播放器类型、解码与媒体控制</string>
+    <string name="pref_downloads_and_cache">下载与缓存</string>
+    <string name="pref_storage_summary">下载网络、保存位置与图片缓存</string>
+    <string name="pref_hosts_section">域名解析</string>
+    <string name="pref_proxy_section">代理连接</string>
+    <string name="pref_image_cache">图片缓存</string>
+    <string name="image_cache_clear_confirmation">确定清理所有已缓存的图片吗？下次查看时会重新下载。</string>
+    <string name="image_cache_clear_action">清理</string>
     <string name="pref_category_network">网络</string>
     <string name="pref_custom_hosts_enabled">自定义 hosts</string>
     <string name="pref_custom_hosts_summary">为本 App 使用自定义域名映射。新连接使用修改后的映射，返回网页时重新加载。</string>
@@ -205,10 +215,6 @@
     <string name="pref_socks5_proxy_config">SOCKS5 代理配置</string>
     <string name="pref_socks5_proxy_not_configured">未配置</string>
     <string name="pref_socks5_proxy_summary_with_rules">%1$s（%2$d 条 IP/CIDR 规则）</string>
-    <string name="pref_socks5_proxy_auto_data_saver">SOCKS5 连接时自动开启省流量模式</string>
-    <string name="pref_socks5_proxy_auto_data_saver_summary">通过 SOCKS5 代理连接时自动开启 Jellyfin Web 省流量模式，未通过 SOCKS5 连接时自动恢复原设置。</string>
-    <string name="pref_socks5_proxy_auto_prefer_strm">SOCKS5 连接时自动优先播放 STRM 版本</string>
-    <string name="pref_socks5_proxy_auto_prefer_strm_summary">通过 SOCKS5 代理连接时自动勾选 Jellyfin Web 优先播放 STRM 版本，未通过 SOCKS5 连接时自动恢复原设置。</string>
     <string name="socks5_proxy_webview_unsupported">请更新 Android 系统 WebView 后启用 SOCKS5 代理。</string>
     <string name="socks5_proxy_failed">无法为 WebView 应用 SOCKS5 代理，请检查代理设置和 WebView 版本。</string>
     <string name="socks5_proxy_title">SOCKS5 代理</string>
@@ -245,16 +251,16 @@
     <string name="socks5_proxy_test_failed">连接失败：%1$s</string>
     <string name="socks5_proxy_clear">清空</string>
     <string name="socks5_proxy_save">保存</string>
+    <string name="socks5_proxy_restart_dialog_title">重启应用？</string>
+    <string name="socks5_proxy_restart_dialog_message">SOCKS5 代理状态已更改，是否立即重启应用以完全生效？</string>
+    <string name="socks5_proxy_restart_now">立即重启</string>
+    <string name="socks5_proxy_restart_later">稍后</string>
     <string name="pref_npu_enhancement_title">使用骁龙 NPU</string>
     <string name="pref_npu_enhancement_summary">可转换的增强模型走 Hexagon NPU，滤镜仍在 GPU。设备或模型不能跑时回退 GPU。</string>
     <string name="pref_npu_enhancement_unavailable">未通过 NNAPI 检测到兼容的骁龙 NPU 驱动，画质增强将使用 GPU。</string>
     <string name="pref_npu_ignore_budget_title">忽略 NPU 帧预算</string>
     <string name="pref_npu_ignore_budget_summary">供测试使用。模型过慢时仍使用 NPU，播放可能卡顿。</string>
     <string name="pref_npu_bench_title">NPU 性能测试</string>
-    <string name="socks5_proxy_restart_dialog_title">重启应用？</string>
-    <string name="socks5_proxy_restart_dialog_message">SOCKS5 代理状态已更改，是否立即重启应用以完全生效？</string>
-    <string name="socks5_proxy_restart_now">立即重启</string>
-    <string name="socks5_proxy_restart_later">稍后</string>
     <string name="pref_npu_bench_single_title">NPU 单模型测试</string>
     <string name="pref_npu_bench_preset_title">NPU 预设测试</string>
     <string name="pref_npu_bench_preset_summary">按播放顺序测量预设的 NPU 步骤</string>
@@ -317,8 +323,13 @@
     <string name="npu_bench_report_scope" formatted="false">首帧和全部预热后样本都须达到帧间隔 75% 的播放阈值。测试计入 NNAPI、CPU 拷贝和合成。实际播放另有 GPU 传输、呈现和滤镜耗时。</string>
     <string name="pref_video_proxy_enabled_title">增强视频解码</string>
     <string name="pref_video_proxy_enabled_summary">使用 ExoPlayer 为网页播放器解码视频，扩展格式支持，并保留网页播放控件。</string>
-    <string name="pref_video_proxy_hardware_decoding_title">优先使用硬件解码</string>
-    <string name="pref_video_proxy_hardware_decoding_summary">硬件解码被关闭或不可用时，改用 FFmpeg 软件解码。</string>
+    <string name="pref_video_proxy_decoding_mode">视频解码模式</string>
+    <string name="video_decode_force_software">强制软解</string>
+    <string name="video_decode_force_software_summary">仅使用 FFmpeg 等软件解码器。</string>
+    <string name="video_decode_prefer_hardware">偏好硬解</string>
+    <string name="video_decode_prefer_hardware_summary">硬解不可用或失败时，自动切换到软解。</string>
+    <string name="video_decode_force_hardware">强制硬解</string>
+    <string name="video_decode_force_hardware_summary">仅使用硬件解码器，设备不支持时可能无法播放。</string>
     <string name="pref_video_proxy_volume_title">网页播放器音量</string>
     <string name="pref_video_proxy_volume_summary">拖动即时生效，独立于系统音量。超过 100% 可放大声音。</string>
     <string name="pref_video_proxy_volume_value">%1$d%%</string>
@@ -332,6 +343,8 @@
     <string name="pref_end_process_on_exit_summary">按返回键退出应用时结束应用进程。</string>
     <string name="pref_clear_cache_on_startup_title">冷启动时清理缓存</string>
     <string name="pref_clear_cache_on_startup_summary">应用进程启动时清理应用和 WebView 缓存。</string>
+    <string name="pref_keep_image_cache_on_startup_title">忽略图片缓存</string>
+    <string name="pref_keep_image_cache_on_startup_summary">冷启动清理缓存时保留独立的图片缓存。</string>
     <string name="toast_startup_cache_cleared">缓存已清理</string>
     <string name="pref_webview_image_cache_max_size_title">图片缓存上限</string>
     <string name="webview_image_cache_disabled">禁用（使用 WebView 默认）</string>
@@ -343,8 +356,6 @@
     <string name="webview_image_cache_2gb">2 GB</string>
     <string name="pref_webview_image_cache_clear_title">清理图片缓存</string>
     <string name="pref_webview_image_cache_clear_summary">当前占用 %1$s</string>
-    <string name="pref_keep_image_cache_on_startup_title">忽略图片缓存</string>
-    <string name="pref_keep_image_cache_on_startup_summary">冷启动清理缓存时保留独立的图片缓存。</string>
     <string name="pref_webview_image_cache_clear_summary_calculating">计算中…</string>
     <string name="toast_webview_image_cache_cleared">图片缓存已清理</string>
     <string name="bookshelf_connection_error_message">请检查网络连接后重试。</string>
@@ -359,6 +370,8 @@
     <string name="video_load_failed">视频加载失败</string>
     <string name="video_load_details">播放位置：%1$d 秒\n自动重试：%2$d 次\n%3$s\n\n请检查网络和视频源后重试。</string>
     <string name="startup_probe_retry">重试</string>
+    <string name="startup_probe_enable_socks5_retry">开启 SOCKS5 并重试</string>
+    <string name="startup_probe_disable_socks5_retry">关闭 SOCKS5 并重试</string>
     <string name="startup_probe_error_timeout">连接超时</string>
     <string name="startup_probe_error_dns">无法解析服务器地址</string>
     <string name="startup_probe_error_refused">连接被拒绝</string>
@@ -366,9 +379,6 @@
     <string name="startup_probe_error_invalid_url">服务器地址无效</string>
     <string name="startup_probe_error_http">服务器返回错误 (HTTP %1$d)</string>
     <string name="startup_probe_error_network">网络错误：%1$s</string>
-</resources>
-    <string name="startup_probe_enable_socks5_retry">开启 SOCKS5 并重试</string>
-    <string name="startup_probe_disable_socks5_retry">关闭 SOCKS5 并重试</string>
 
     <string name="webdav_section">网盘</string>
     <string name="webdav_mounts">WebDAV 网盘挂载</string>
@@ -408,3 +418,4 @@
     <string name="webdav_timeout">连接网盘超时。</string>
     <string name="webdav_request_error">读取网盘失败。</string>
     <string name="webdav_failed">WebDAV · %1$s · %2$s</string>
+</resources>

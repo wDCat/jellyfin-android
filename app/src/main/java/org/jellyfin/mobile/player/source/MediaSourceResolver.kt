@@ -2,6 +2,7 @@ package org.jellyfin.mobile.player.source
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jellyfin.mobile.network.webdav.WebDavMountResolver
 import org.jellyfin.mobile.player.PlayerException
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.ApiClientException
@@ -18,7 +19,7 @@ import timber.log.Timber
 import java.util.UUID
 import kotlin.time.Duration
 
-class MediaSourceResolver(private val apiClient: ApiClient) {
+class MediaSourceResolver(private val apiClient: ApiClient, val webDav: WebDavMountResolver) {
     private val mediaInfoApi: MediaInfoApi = apiClient.mediaInfoApi
     private val userLibraryApi: UserLibraryApi = apiClient.userLibraryApi
 
@@ -34,6 +35,7 @@ class MediaSourceResolver(private val apiClient: ApiClient) {
         autoOpenLiveStream: Boolean = true,
         enableDirectPlay: Boolean? = null,
         enableDirectStream: Boolean? = null,
+        allowWebDav: Boolean = false,
     ): Result<RemoteJellyfinMediaSource> {
         // Load media source info
         val playSessionId: String
@@ -92,6 +94,7 @@ class MediaSourceResolver(private val apiClient: ApiClient) {
                 itemId = itemId,
                 item = item,
                 sourceInfo = mediaSourceInfo,
+                webDav = if (allowWebDav) webDav.match(mediaSourceInfo.path) else null,
                 playSessionId = playSessionId,
                 liveStreamId = mediaSourceInfo.liveStreamId,
                 maxStreamingBitrate = maxStreamingBitrate,

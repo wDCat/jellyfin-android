@@ -6,6 +6,7 @@ import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import androidx.core.content.edit
 import org.jellyfin.mobile.downloads.DownloadMethod
 import org.jellyfin.mobile.network.Socks5ProxyConfig
+import org.jellyfin.mobile.player.VideoDecodingMode
 import org.jellyfin.mobile.player.mediasegments.MediaSegmentAction
 import org.jellyfin.mobile.player.mediasegments.toMediaSegmentActionsString
 import org.jellyfin.mobile.settings.ExternalPlayerPackage
@@ -57,10 +58,10 @@ class AppPreferences(context: Context) {
     val clearCacheOnStartup: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_CLEAR_CACHE_ON_STARTUP, true)
 
-    val nativeMaterialUi: Boolean
     val keepImageCacheOnStartup: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_KEEP_IMAGE_CACHE_ON_STARTUP, false)
 
+    val nativeMaterialUi: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_NATIVE_MATERIAL_UI, true)
 
     val customHostsEnabled: Boolean
@@ -103,14 +104,14 @@ class AppPreferences(context: Context) {
         sharedPreferences.edit { putBoolean(Constants.PREF_SOCKS5_PROXY_ENABLED, enabled) }
     }
 
-    fun saveSocks5Proxy(
-        enabled: Boolean,
-        config: Socks5ProxyConfig?,
-        autoDataSaver: Boolean? = null,
     fun flush() {
         sharedPreferences.edit(commit = true) {}
     }
 
+    fun saveSocks5Proxy(
+        enabled: Boolean,
+        config: Socks5ProxyConfig?,
+        autoDataSaver: Boolean? = null,
         autoPreferStrm: Boolean? = null,
         ipRules: String? = null,
     ) {
@@ -278,8 +279,20 @@ class AppPreferences(context: Context) {
     val videoProxyEnabled: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_VIDEO_PROXY_ENABLED, false)
 
-    val videoProxyHardwareDecoding: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_VIDEO_PROXY_HARDWARE_DECODING, true)
+    var videoProxyDecodingMode: VideoDecodingMode
+        get() {
+            val saved = sharedPreferences.getString(Constants.PREF_VIDEO_PROXY_DECODING_MODE, null)
+            return VideoDecodingMode.entries.firstOrNull { it.name == saved }
+                ?: if (sharedPreferences.getBoolean(Constants.PREF_VIDEO_PROXY_HARDWARE_DECODING, true)) {
+                    VideoDecodingMode.PREFER_HARDWARE
+                } else {
+                    VideoDecodingMode.FORCE_SOFTWARE
+                }
+        }
+        set(value) = sharedPreferences.edit {
+            putString(Constants.PREF_VIDEO_PROXY_DECODING_MODE, value.name)
+            remove(Constants.PREF_VIDEO_PROXY_HARDWARE_DECODING)
+        }
 
     val npuEnhancementEnabled: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_NPU_ENHANCEMENT, false)

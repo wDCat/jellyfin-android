@@ -5,16 +5,136 @@ import android.webkit.WebView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
+
+private const val MAX_CAUSE_DEPTH = 8
+private const val MAX_REPORTED_CAUSES = 6
+private val DIAGNOSTIC_URL_REGEX = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+private val DIAGNOSTIC_SECRET_PARAM_REGEX = Regex(
+    "((?:api_key|apikey|access_token|token|password|pw|sign|signature|auth_key)=)[^&\\s\"']+",
+    RegexOption.IGNORE_CASE,
+)
+
+// The panel also uses this string for long-press copy. Signed URLs can use arbitrary parameter names.
+internal fun playbackInfoUrl(source: String): String {
+    if (source.startsWith("webdav://")) return source
+    val url = source.toHttpUrlOrNull() ?: return if (source.startsWith("http", ignoreCase = true)) {
+        "***"
+    } else {
+        source.substringBefore('?').substringBefore('#')
+    }
+    val maskedQuery = url.encodedQuery?.split('&')?.joinToString("&") { parameter ->
+        if ('=' in parameter) parameter.substringBefore('=') + "=***" else "***"
+    }
+    return url.newBuilder().username("").password("").encodedQuery(maskedQuery).fragment(null).build().toString()
+}
+
+internal fun redactDiagnosticText(text: String?): String {
+    if (text.isNullOrBlank()) return ""
+    val urlsMasked = DIAGNOSTIC_URL_REGEX.replace(text) { match ->
+        val raw = match.value
+        val trimmed = raw.trimEnd(')', ',', ';')
+        val suffix = raw.substring(trimmed.length)
+        playbackInfoUrl(trimmed) + suffix
+    }
+    return DIAGNOSTIC_SECRET_PARAM_REGEX.replace(urlsMasked, "$1***")
+}
+
+private fun formatCauseChain(error: Throwable): JSONArray {
+    val items = mutableListOf<String>()
+    generateSequence<Throwable>(error) { it.cause }
+        .take(MAX_REPORTED_CAUSES)
+        .forEach { cause ->
+            val msg = redactDiagnosticText(cause.message)
+            val entry = if (msg.isNotEmpty()) "${cause.javaClass.simpleName}: $msg" else cause.javaClass.simpleName
+            if (items.lastOrNull() != entry) items.add(entry)
+        }
+    return JSONArray(items)
+}
+
+@UnstableApi
+internal fun buildVideoProxyErrorDetails(
+    debug: VideoProxyDebugInfo,
+    reason: String,
+    decodingMode: String,
+    softwareFallback: Boolean,
+    error: PlaybackException? = null,
+    unselectedVideoTracks: List<String> = emptyList(),
+): JSONObject = JSONObject().apply {
+    put("backend", "android-exoplayer-proxy")
+    put("reason", reason)
+    put("decodingMode", decodingMode)
+    put("softwareFallback", softwareFallback)
+    put("playbackState", debug.playbackState)
+    if (debug.sourceUrl.isNotEmpty()) put("sourceUrl", playbackInfoUrl(debug.sourceUrl))
+    listOf(
+        "videoDecoderName" to debug.videoDecoderName,
+        "audioDecoderName" to debug.audioDecoderName,
+        "videoFormat" to debug.videoFormat,
+        "audioFormat" to debug.audioFormat,
+        "resolution" to debug.resolution,
+    ).forEach { (key, value) ->
+        if (value.isNotEmpty() && value != "N/A") put(key, value)
+    }
+    debug.isHardwareDecoding?.let { put("isHardwareDecoding", it) }
+    put("currentPositionMs", debug.currentPosition)
+    put("bufferedPositionMs", debug.bufferPosition)
+    if (unselectedVideoTracks.isNotEmpty()) put("unselectedVideoTracks", JSONArray(unselectedVideoTracks))
+    if (error != null) {
+        put("exoErrorCode", error.errorCode)
+        put("exoErrorCodeName", error.errorCodeName)
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
+        causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode?.let {
+            put("httpStatus", it)
+        }
+        causes.filterIsInstance<MediaCodecDecoderException>().firstOrNull()?.let { codecError ->
+            codecError.codecInfo?.name?.takeIf { it.isNotBlank() }?.let { put("codecName", it) }
+            codecError.diagnosticInfo?.takeIf { it.isNotBlank() }?.let { put("codecDiagnosticInfo", redactDiagnosticText(it)) }
+        }
+        causes.filterIsInstance<MediaCodecRenderer.DecoderInitializationException>().firstOrNull()?.let { initError ->
+            initError.codecInfo?.name?.takeIf { it.isNotBlank() }?.let { putIfAbsent("codecName", it) }
+            initError.diagnosticInfo?.takeIf { it.isNotBlank() }?.let { putIfAbsent("codecDiagnosticInfo", redactDiagnosticText(it)) }
+            initError.mimeType?.takeIf { it.isNotBlank() }?.let { put("codecMimeType", it) }
+            put("secureDecoderRequired", initError.secureDecoderRequired)
+        }
+        val formattedCauses = formatCauseChain(error)
+        if (formattedCauses.length() > 0) put("causes", formattedCauses)
+    }
+}
+
+private fun JSONObject.putIfAbsent(key: String, value: Any) {
+    if (!has(key)) put(key, value)
+}
+
+internal fun buildResolveErrorDetails(
+    phase: String,
+    itemId: String,
+    mediaSourceId: String,
+    error: Throwable? = null,
+): JSONObject = JSONObject().apply {
+    put("backend", "android-exoplayer-proxy")
+    put("reason", phase)
+    put("itemId", itemId)
+    if (mediaSourceId.isNotEmpty()) put("mediaSourceId", mediaSourceId)
+    if (error != null) {
+        val formattedCauses = formatCauseChain(error)
+        if (formattedCauses.length() > 0) put("causes", formattedCauses)
+    }
+}
 
 /** Statistics exposed to the web playback info panel, including the active source URL. */
 fun VideoProxyDebugInfo.toPlaybackInfoJson(): JSONObject = JSONObject().apply {
     put("videoId", videoId)
     put("isProxying", isProxying)
-    put("sourceUrl", sourceUrl)
+    put("sourceUrl", playbackInfoUrl(sourceUrl))
     put("playbackState", playbackState)
     put("videoDecoderName", videoDecoderName)
     put("audioDecoderName", audioDecoderName)

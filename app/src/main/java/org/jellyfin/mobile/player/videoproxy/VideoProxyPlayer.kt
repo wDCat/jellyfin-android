@@ -2,13 +2,14 @@ package org.jellyfin.mobile.player.videoproxy
 
 import android.app.Activity
 import android.content.Context
-import org.json.JSONObject
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceView
+import org.json.JSONObject
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -18,17 +19,20 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
-import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.SubtitleView
+import org.jellyfin.mobile.network.webdav.WebDavPlayback
 import org.jellyfin.mobile.player.GlYuvFfmpegRenderer
+import org.jellyfin.mobile.player.VideoDecodingMode
 import org.jellyfin.mobile.player.VideoRenderersFactory
+import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.applyDefaultAudioAttributes
 import timber.log.Timber
 import java.util.Locale
@@ -40,7 +44,7 @@ interface VideoProxyPlayerCallback {
     fun onStateChanged(videoId: String, state: VideoProxyPlayerState)
     fun onBuffering(videoId: String, isBuffering: Boolean)
     fun onLoadFailure(videoId: String, error: PlaybackException)
-    fun onError(videoId: String, errorCode: Int, errorMessage: String)
+    fun onError(videoId: String, errorCode: Int, errorMessage: String, details: JSONObject? = null)
     fun onTracksChanged(videoId: String, audioTracks: List<ProxyTrackInfo>, subtitleTracks: List<ProxyTrackInfo>)
     fun onVideoSizeChanged(videoId: String, width: Int, height: Int, pixelWidthHeightRatio: Float)
     fun onRenderedFirstFrame(videoId: String)
@@ -126,12 +130,16 @@ data class SubtitleDebugInfo(
 class VideoProxyPlayer(
     private val context: Context,
     private val videoId: String,
-    private val preferHardwareDecoding: Boolean,
+    decodingMode: VideoDecodingMode,
+    private val networkBuffer: String,
     private val callback: VideoProxyPlayerCallback,
     private val mediaSourceFactory: MediaSource.Factory,
 ) : Player.Listener {
 
     companion object {
+        private const val BACK_BUFFER_MS = 30_000
+        private const val SLIDER_SEEK_COALESCE_MS = 120L
+
         /**
          * Number of updateProgress() cycles to skip after seek completion (~750ms at 250ms interval).
          * Gives ExoPlayer's internal position tracker time to stabilize before we
@@ -155,6 +163,8 @@ class VideoProxyPlayer(
 
     @Volatile private var enhancementSample = EnhancementSample()
     private var lastEnhancement: EnhancementConfig? = null
+    private var videoGraphPrimed = false
+    private var decodingMode = decodingMode
     private var fallbackToSoftware = false
     private val downloadSpeedMeter = VideoProxyDownloadSpeedMeter(DefaultBandwidthMeter.getSingletonInstance(context))
     private var surfaceView: SurfaceView? = null
@@ -170,6 +180,8 @@ class VideoProxyPlayer(
 
     // Seeking state: suppresses stale position updates from updateProgress()
     // between the JS bridge.seek() call and ExoPlayer completing the seek.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingSliderSeek: Runnable? = null
     private var isSeeking = false
     private var pendingSeekPositionMs: Long? = null
 
@@ -184,6 +196,8 @@ class VideoProxyPlayer(
     private var audioDecoderName: String = "N/A"
     private var droppedFrameCount: Long = 0
     private var currentSourceUrl: String = ""
+    var webDav: WebDavPlayback? = null
+        private set
     var hasStartedPlayback = false
         private set
 
@@ -195,15 +209,28 @@ class VideoProxyPlayer(
 
         Timber.d("Initializing VideoProxyPlayer for $videoId")
 
-        player = buildPlayer(useSoftwareFallback = fallbackToSoftware)
+        player = buildPlayer()
         surfaceView?.let { player?.setVideoSurfaceView(it) }
         updateKeepScreenOn()
     }
 
-    private fun buildPlayer(useSoftwareFallback: Boolean): ExoPlayer {
-        val useHardware = preferHardwareDecoding && !useSoftwareFallback
+    @Suppress("MagicNumber")
+    private fun buildLoadControl(): DefaultLoadControl {
+        // Keep a 30s back-buffer for instant short backward seeks and lower startup/rebuffer
+        // resume thresholds so remote seeks recover promptly without cutting total buffer headroom.
+        val builder = DefaultLoadControl.Builder()
+            .setBackBuffer(BACK_BUFFER_MS, true)
+        return when (networkBuffer) {
+            Constants.NETWORK_BUFFER_LARGE -> builder.setBufferDurationsMs(50_000, 120_000, 2_000, 4_000)
+            Constants.NETWORK_BUFFER_EXTRA_LARGE -> builder.setBufferDurationsMs(80_000, 240_000, 2_500, 5_000)
+            else -> builder.setBufferDurationsMs(50_000, 50_000, 1_500, 3_000)
+        }.build()
+    }
+
+    private fun buildPlayer(): ExoPlayer {
         val renderersFactory = VideoRenderersFactory(
             context,
+            if (fallbackToSoftware) VideoDecodingMode.FORCE_SOFTWARE else decodingMode,
             volumeProcessor,
             performance.frameProcessingTiming,
             decorateFfmpeg = { renderer, firstFrame ->
@@ -215,40 +242,16 @@ class VideoProxyPlayer(
             },
         ).apply {
             setEnableDecoderFallback(true)
-            val rendererMode = if (useHardware) {
-                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            } else {
-                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-            }
-            setExtensionRendererMode(rendererMode)
-            setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                val decoderInfoList = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder,
-                )
-                // Apply hardware/software preference only for video track
-                if (!MimeTypes.isVideo(mimeType)) {
-                    return@setMediaCodecSelector decoderInfoList
-                }
-                if (useHardware) {
-                    // Prefer hardware decoders, but allow fallback
-                    val hwDecoders = decoderInfoList.filter(MediaCodecInfo::hardwareAccelerated)
-                    if (hwDecoders.isNotEmpty()) hwDecoders else decoderInfoList
-                } else {
-                    // Prefer software decoders
-                    val swDecoders = decoderInfoList.filterNot(MediaCodecInfo::hardwareAccelerated)
-                    if (swDecoders.isNotEmpty()) swDecoders else decoderInfoList
-                }
-            }
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
 
         return ExoPlayer.Builder(context, renderersFactory).apply {
             setMediaSourceFactory(mediaSourceFactory)
             setBandwidthMeter(downloadSpeedMeter)
+            setLoadControl(buildLoadControl())
             setUsePlatformDiagnostics(false)
         }.build().apply {
-            OverlayTrial.configure(context, videoId, this)
+            OverlayTrial.configure(context, videoId, this, primeEffects = videoGraphPrimed)
             addListener(this@VideoProxyPlayer)
             applyDefaultAudioAttributes(C.AUDIO_CONTENT_TYPE_MOVIE)
 
@@ -348,7 +351,9 @@ class VideoProxyPlayer(
 
     fun beginResolution() {
         if (currentSourceUrl.isEmpty()) return
+        cancelPendingSliderSeek()
         currentSourceUrl = ""
+        webDav = null
         player?.stop()
         player?.clearMediaItems()
         _currentState = VideoProxyPlayerState(paused = player?.playWhenReady != true)
@@ -357,7 +362,14 @@ class VideoProxyPlayer(
     /**
      * Load and prepare a video source.
      */
-    fun setSource(url: String) {
+    fun setSource(url: String, mount: WebDavPlayback? = null) {
+        cancelPendingSliderSeek()
+        // A software retry applies only to the source that failed.
+        if (fallbackToSoftware) {
+            fallbackToSoftware = false
+            rebuildPlayer(resumeSource = false)
+        }
+        webDav = mount
         downloadSpeedMeter.reset()
         val player = player ?: return
         
@@ -370,6 +382,7 @@ class VideoProxyPlayer(
         postSeekSkipCount = 0
         
         val mediaItem = MediaItem.Builder().setUri(Uri.parse(url))
+        mediaItem.setTag(webDav)
         OverlayTrial.configureItem(context, mediaItem)
 
         val startPosition = pendingSeekPositionMs ?: 0L
@@ -381,6 +394,7 @@ class VideoProxyPlayer(
         )
         // Commands can arrive while a blob source is still being resolved.
         isSeeking = hasPendingSeek
+        player.setSeekParameters(SeekParameters.EXACT)
         player.setMediaItem(mediaItem.build(), startPosition)
         player.prepare()
     }
@@ -406,7 +420,9 @@ class VideoProxyPlayer(
     /**
      * Seek to a position.
      */
-    fun seekTo(positionMs: Long) {
+    fun seekTo(positionMs: Long, fromSlider: Boolean = false) {
+        val wasSeeking = isSeeking
+        cancelPendingSliderSeek()
         performance.resetWindow()
         isSeeking = true
         postSeekSkipCount = 0
@@ -416,9 +432,38 @@ class VideoProxyPlayer(
         notifyStateChanged()
         if (currentSourceUrl.isEmpty()) {
             pendingSeekPositionMs = positionMs
-        } else {
-            player?.seekTo(positionMs)
+            return
         }
+        val dispatch = Runnable {
+            pendingSliderSeek = null
+            if (isReleased) return@Runnable
+            val activePlayer = player ?: return@Runnable
+            val parameters = if (fromSlider) sliderSeekParameters() else SeekParameters.EXACT
+            activePlayer.setSeekParameters(parameters)
+            activePlayer.seekTo(positionMs)
+        }
+        if (fromSlider && wasSeeking) {
+            // Coalesce rapid in-flight slider drags into one decoder flush and HTTP range request.
+            pendingSliderSeek = dispatch
+            mainHandler.postDelayed(dispatch, SLIDER_SEEK_COALESCE_MS)
+        } else {
+            dispatch.run()
+        }
+    }
+
+    private fun cancelPendingSliderSeek() {
+        pendingSliderSeek?.let { mainHandler.removeCallbacks(it) }
+        pendingSliderSeek = null
+    }
+
+    private fun sliderSeekParameters(): SeekParameters {
+        val isSoftware = performance.hardwareDecoding == false ||
+            fallbackToSoftware ||
+            decodingMode == VideoDecodingMode.FORCE_SOFTWARE
+        if (!isSoftware) return SeekParameters.EXACT
+        // Software decoding from a distant preceding keyframe can freeze playback for hundreds
+        // of milliseconds during slider drags. Snap slider seeks to the nearest keyframe.
+        return SeekParameters.CLOSEST_SYNC
     }
 
     /**
@@ -520,7 +565,7 @@ class VideoProxyPlayer(
                 videoId = videoId,
                 hasExoPlayer = false,
                 isProxying = currentSourceUrl.isNotEmpty(),
-                sourceUrl = currentSourceUrl,
+                sourceUrl = webDav?.playbackInfoUrl ?: currentSourceUrl,
                 playbackState = "NO_PLAYER (null)",
             )
         }
@@ -591,7 +636,7 @@ class VideoProxyPlayer(
             videoId = videoId,
             hasExoPlayer = true,
             isProxying = currentSourceUrl.isNotEmpty(),
-            sourceUrl = downloadSpeedMeter.getActiveUrl().ifEmpty { currentSourceUrl },
+            sourceUrl = webDav?.playbackInfoUrl ?: downloadSpeedMeter.getActiveUrl().ifEmpty { currentSourceUrl },
             playbackState = playbackStateStr,
             videoDecoderName = videoDecoderName,
             audioDecoderName = audioDecoderName,
@@ -633,6 +678,15 @@ class VideoProxyPlayer(
         lastEnhancement = if (plan.isEmpty()) null else EnhancementConfig(plan, useNpu, ignoreNpuBudget, status)
         val sample = EnhancementSample()
         enhancementSample = sample
+        val needsGraph = plan.isNotEmpty() && OverlayTrial.available
+        if (needsGraph != videoGraphPrimed) {
+            videoGraphPrimed = needsGraph
+            if (player != null) {
+                rebuildPlayer(resumeSource = currentSourceUrl.isNotEmpty())
+                return
+            }
+        }
+        if (!needsGraph) return
         player?.let {
             OverlayTrial.apply(it, plan, useNpu, ignoreNpuBudget, compilationActivity = context as? Activity) {
                     state, reason, fps, diagnostics ->
@@ -658,6 +712,7 @@ class VideoProxyPlayer(
         Timber.d("Releasing VideoProxyPlayer for $videoId")
         
         isReleased = true
+        cancelPendingSliderSeek()
         lastEnhancement = null
         performance.decoderChanged()
         updateKeepScreenOn()
@@ -686,7 +741,10 @@ class VideoProxyPlayer(
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
-        Timber.d("Playback state changed for $videoId: $playbackState")
+        Timber.d(
+            "Playback state changed for $videoId: $playbackState, buffer=$networkBuffer, " +
+                "positionMs=${player?.currentPosition}, bufferedMs=${player?.totalBufferedDuration}",
+        )
         
         val readyState = when (playbackState) {
             Player.STATE_IDLE -> 0
@@ -787,6 +845,7 @@ class VideoProxyPlayer(
     }
 
     fun retryLoad() {
+        webDav?.refresh()
         // prepare() on the same idle player retains the media item, position and playWhenReady.
         player?.prepare()
     }
@@ -794,9 +853,11 @@ class VideoProxyPlayer(
     override fun onPlayerError(error: PlaybackException) {
         if (shouldRetryWithSoftwareDecoding(error)) {
             Timber.w(error, "Video decoder failed for $videoId, retrying with FFmpeg/software decoding")
-            retryWithSoftwareDecoding()
+            fallbackToSoftware = true
+            rebuildPlayer()
             return
         }
+        if (webDav != null) return callback.onLoadFailure(videoId, error)
         Timber.e(error, "Player error for $videoId")
         val errorCode = when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
@@ -817,11 +878,20 @@ class VideoProxyPlayer(
             -> 4 // MEDIA_ERR_SRC_NOT_SUPPORTED
             else -> 3 // MEDIA_ERR_DECODE
         }
-        callback.onError(videoId, errorCode, error.message ?: "Unknown error")
+        val effectiveMode = (if (fallbackToSoftware) VideoDecodingMode.FORCE_SOFTWARE else decodingMode).name
+        val safeMessage = redactDiagnosticText(error.message).ifEmpty { error.errorCodeName }
+        val details = buildVideoProxyErrorDetails(
+            debug = getDebugInfo(),
+            reason = "player-error",
+            decodingMode = effectiveMode,
+            softwareFallback = fallbackToSoftware,
+            error = error,
+        )
+        callback.onError(videoId, errorCode, safeMessage, details)
     }
 
     private fun shouldRetryWithSoftwareDecoding(error: PlaybackException): Boolean {
-        if (!preferHardwareDecoding || fallbackToSoftware || currentSourceUrl.isEmpty()) return false
+        if (decodingMode != VideoDecodingMode.PREFER_HARDWARE || fallbackToSoftware || currentSourceUrl.isEmpty()) return false
         return isRetryableDecodeError(error)
     }
 
@@ -838,21 +908,26 @@ class VideoProxyPlayer(
         }
     }
 
-    private fun retryWithSoftwareDecoding() {
-        if (isReleased) return
-        fallbackToSoftware = true
-        val oldPlayer = player
-        val resumePositionMs = oldPlayer?.currentPosition?.takeIf { it > 0 }
-            ?: _currentState.currentTimeMs.coerceAtLeast(0L)
-        val playWhenReady = oldPlayer?.playWhenReady ?: !_currentState.paused
-        val volume = oldPlayer?.volume ?: 1f
-        val playbackParameters = oldPlayer?.playbackParameters
-        val savedTrackSelectionParams = oldPlayer?.trackSelectionParameters
+    fun updateDecodingMode(mode: VideoDecodingMode) {
+        if (mode == decodingMode) return
+        decodingMode = mode
+        fallbackToSoftware = false
+        rebuildPlayer()
+    }
 
-        oldPlayer?.run {
-            removeListener(this@VideoProxyPlayer)
-            release()
-        }
+    private fun rebuildPlayer(resumeSource: Boolean = true) {
+        cancelPendingSliderSeek()
+        val oldPlayer = player ?: return
+        val mediaItem = oldPlayer.currentMediaItem.takeIf { resumeSource }
+        val resumePositionMs = oldPlayer.currentPosition.takeIf { it > 0 }
+            ?: _currentState.currentTimeMs.coerceAtLeast(0L)
+        val playWhenReady = oldPlayer.playWhenReady
+        val volume = oldPlayer.volume
+        val playbackParameters = oldPlayer.playbackParameters
+        val savedTrackSelectionParams = oldPlayer.trackSelectionParameters
+
+        oldPlayer.removeListener(this)
+        oldPlayer.release()
         player = null
         audioTrackGroups = emptyList()
         subtitleTrackGroups = emptyList()
@@ -860,29 +935,56 @@ class VideoProxyPlayer(
         videoDecoderName = "N/A"
         audioDecoderName = "N/A"
         performance.decoderChanged()
-        isSeeking = false
         postSeekSkipCount = 0
 
-        val newPlayer = buildPlayer(useSoftwareFallback = true)
+        val newPlayer = buildPlayer()
         player = newPlayer
         surfaceView?.let { newPlayer.setVideoSurfaceView(it) }
-        savedTrackSelectionParams?.let { newPlayer.trackSelectionParameters = it }
+        newPlayer.trackSelectionParameters = savedTrackSelectionParams
         newPlayer.volume = volume
-        playbackParameters?.let { newPlayer.playbackParameters = it }
+        newPlayer.playbackParameters = playbackParameters
         lastEnhancement?.let { config ->
             setEnhancement(config.plan, config.useNpu, config.ignoreNpuBudget, config.status)
         }
 
-        val mediaItem = MediaItem.Builder().setUri(Uri.parse(currentSourceUrl))
-        OverlayTrial.configureItem(context, mediaItem)
-        newPlayer.setMediaItem(mediaItem.build(), resumePositionMs)
         newPlayer.playWhenReady = playWhenReady
-        newPlayer.prepare()
+        if (mediaItem != null) {
+            newPlayer.setMediaItem(mediaItem, resumePositionMs)
+            newPlayer.prepare()
+        }
         updateKeepScreenOn()
     }
 
     override fun onTracksChanged(tracks: Tracks) {
         Timber.d("Tracks changed for $videoId: ${tracks.groups.size} groups")
+
+        // Media3 may otherwise continue with audio alone when no video decoder matches.
+        if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+            val effectiveMode = if (fallbackToSoftware) VideoDecodingMode.FORCE_SOFTWARE else decodingMode
+            val unselectedTracks = tracks.groups
+                .filter { it.type == C.TRACK_TYPE_VIDEO }
+                .flatMap { group ->
+                    (0 until group.length).map { trackIndex ->
+                        val fmt = group.getTrackFormat(trackIndex)
+                        buildList {
+                            fmt.sampleMimeType?.takeIf { it.isNotBlank() }?.let(::add)
+                            fmt.codecs?.takeIf { it.isNotBlank() }?.let { add("($it)") }
+                            if (fmt.width > 0 && fmt.height > 0) add("${fmt.width}x${fmt.height}")
+                        }.joinToString(" ").ifEmpty { "unknown" }
+                    }
+                }
+                .distinct()
+            val details = buildVideoProxyErrorDetails(
+                debug = getDebugInfo(),
+                reason = "no-video-decoder",
+                decodingMode = effectiveMode.name,
+                softwareFallback = fallbackToSoftware,
+                unselectedVideoTracks = unselectedTracks,
+            )
+            player?.stop()
+            callback.onError(videoId, 4, "No compatible video decoder for $effectiveMode", details)
+            return
+        }
 
         audioTrackGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         subtitleTrackGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }

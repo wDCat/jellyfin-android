@@ -22,7 +22,12 @@ internal object OverlayTrial {
     val available: Boolean get() = PlaceboNative.available
 
     fun ffmpeg(context: Context, renderer: Renderer, firstFrame: (Surface, Long) -> Unit): Renderer =
-        if (available) EnhancedFfmpegRenderer(context, renderer, firstFrame) else renderer
+        if (available) {
+            val yuvRenderer = org.jellyfin.mobile.player.GlYuvFfmpegRenderer(renderer, firstFrame)
+            EnhancedFfmpegRenderer(context, yuvRenderer, firstFrame)
+        } else {
+            renderer
+        }
 
     fun apply(
         player: ExoPlayer, json: String, useNpu: Boolean, ignoreNpuBudget: Boolean = false, fixture: Boolean = false,
@@ -47,12 +52,17 @@ internal object OverlayTrial {
         if (context is OverlayTrialActivity) context.clip?.let(item::setClippingConfiguration)
     }
 
-    fun configure(context: Context, videoId: String, player: ExoPlayer) {
+    fun configure(context: Context, videoId: String, player: ExoPlayer, primeEffects: Boolean = false) {
         if (!available) return
         val bench = context is OverlayTrialActivity
-        // Prime Media3 before prepare. Ordinary playback follows the Web menu.
-        player.setVideoEffects(emptyList())
-        if (context is OverlayTrialActivity && context.intent.getBooleanExtra("hybrid", true)) {
+        val hybridFixture = context is OverlayTrialActivity && context.intent.getBooleanExtra("hybrid", true)
+        // Only activate Media3's video graph when GPU enhancement is requested. Leaving it idle
+        // adds an extra SurfaceTexture hop for MediaCodec and hits Media3 1.8.0 ExternalTextureManager
+        // races on rapid seeks.
+        if (primeEffects || hybridFixture) {
+            player.setVideoEffects(emptyList())
+        }
+        if (hybridFixture) {
             val model = context.intent.getStringExtra("model") ?: "anime4k/Upscale/CNNx2S"
             val accelerator = context.intent.getStringExtra("accelerator") ?: "gpu"
             val width = if (context.intent.getBooleanExtra("catalogCheck", false)) 128 else if (context.clip == null) 960 else 1920

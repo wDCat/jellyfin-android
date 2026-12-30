@@ -1261,9 +1261,16 @@
             // A web retry after a native decode failure must keep its transcoded source.
             const nativePlaybackAllowed = !webPlaybackRequired && this._playbackContext?.nativeVideoSupported !== false &&
                 !failedNativeSources.has(playbackContextKey(this._playbackContext));
+            // Test only the selected source. A WebDAV placeholder may be wrapped in
+            // a static stream or a transcode even when SupportsDirectPlay is false.
+            const context = this._playbackContext;
+            const davSource = nativePlaybackAllowed && value && (
+                (/^https?:\/\//i.test(value) && bridge.isWebDavAlias(value) && value) ||
+                (context?.sourcePath && bridge.isWebDavAlias(context.sourcePath) && context.sourcePath)
+            );
             const resolveBlob = nativePlaybackAllowed && value.startsWith('blob:') && this._playbackContext && bridge.isEnabled();
             const direct = nativePlaybackAllowed && value && !value.startsWith('blob:') && !value.startsWith('data:') && bridge.shouldProxyUrl(value);
-            if (!resolveBlob && !direct) {
+            if (!davSource && !resolveBlob && !direct) {
                 this.nativeSet('src', value);
                 this.nativeSet('volume', this._volume);
                 this.nativeSet('muted', this._muted);
@@ -1279,11 +1286,12 @@
             proxiedVideos.set(this.videoId, this);
             this.ensureNativePlayer();
             document.dispatchEvent(new Event('videoproxychange'));
-            if (resolveBlob) {
+            if (davSource) {
+                bridge.setSource(this.videoId, davSource);
+            } else if (resolveBlob) {
                 bridge.resolveAndSetSource(this.videoId, this._playbackContext.itemId, this._playbackContext.mediaSourceId);
             } else {
                 // A static Jellyfin stream can wrap the OpenList URL from PlaybackInfo.
-                const context = this._playbackContext;
                 const useDownload = context?.directHttp && /^https?:\/\/[^?#]+\/d\//i.test(context.sourcePath) &&
                     /\/videos\/[^/?]+\/stream(?:\.\w+)?\?/i.test(value) && /[?&]static=true(?:&|$)/i.test(value);
                 bridge.setSource(this.videoId, useDownload ? context.sourcePath : value);
@@ -1473,8 +1481,14 @@
                     state.resetClock(state._currentTime);
                     state._seeking = true;
                     state._seekAcknowledged = false;
+                    // Jellyfin commits the OSD slider synchronously in its change handler.
+                    // Resume, chapter jumps and other currentTime writes must stay exact.
+                    const event = window.event;
+                    const slider = event?.type === 'change' && event.target?.matches?.('.osdPositionSlider');
                     state.dispatchEvent('seeking');
-                    bridge.seek(state.videoId, Math.floor(state._currentTime * 1000));
+                    const timeMs = Math.floor(state._currentTime * 1000);
+                    if (slider) bridge.seekFromSlider(state.videoId, timeMs);
+                    else bridge.seek(state.videoId, timeMs);
                     state._textTrackList._checkCueChanges();
                 }
             },
@@ -1956,6 +1970,14 @@
      */
     window.VideoProxyCallback = {
         onBitrateIndicator: updateBitrateChip,
+        onDecodingModeChanged() {
+            // A source rejected by the previous decoder may now play. Allow the
+            // rebuilt player to update the HTML clock and future sources to retry.
+            failedNativeSources.clear();
+            for (const state of proxiedVideos.values()) {
+                if (state._error?.code === 3 || state._error?.code === 4) state._error = null;
+            }
+        },
         onEnhancement(id, revision, state, reason, fps, diagnostics) {
             proxiedVideos.get(id)?.originalVideo.dispatchEvent(new CustomEvent('android-enhancement-status', {
                 detail: { revision, state, reason, fps, diagnostics }
@@ -1989,6 +2011,11 @@
                 if (state.currentTime === Math.floor(previousTime * 1000)) proxyState._seekAcknowledged = true;
                 const becameReady = previousReadyState <= 2 && state.readyState >= 4;
                 if (proxyState._seekAcknowledged && (state.seeked || becameReady || ended)) {
+                    // A slider seek can land on a nearby sync frame. Publish its actual time
+                    // before seeked, including when paused and no progress ticks will follow.
+                    if (state.seeked && Number.isFinite(state.currentTime)) {
+                        proxyState._currentTime = proxyState.clampTime(state.currentTime / 1000);
+                    }
                     proxyState._seeking = false;
                     proxyState._seekCompletedAt = performance.now();
                     seekCompleted = true;
@@ -2047,7 +2074,7 @@
         /**
          * Called when an error occurs
          */
-        onError(videoId, errorCode, errorMessage) {
+        onError(videoId, errorCode, errorMessage, details) {
             const proxyState = proxiedVideos.get(videoId);
             if (!proxyState) return;
 
@@ -2059,11 +2086,25 @@
                     console.log('[VideoProxy] Keeping web playback retries for failed native source');
                 }
             }
-            proxyState._error = Object.freeze({ code: errorCode, message: errorMessage });
-            proxyState.settlePlayPromises(new DOMException(
+            const frozenDetails = details && typeof details === 'object' ? Object.freeze({ ...details }) : null;
+            proxyState._error = Object.freeze({
+                code: errorCode,
+                message: errorMessage,
+                ...(frozenDetails ? { details: frozenDetails } : {}),
+            });
+            const rejection = new DOMException(
                 errorMessage,
                 errorCode === 2 ? 'AbortError' : 'NotSupportedError',
-            ));
+            );
+            try {
+                Object.defineProperty(rejection, 'mediaError', {
+                    value: proxyState._error,
+                    configurable: true,
+                });
+            } catch {
+                // Keep rejection intact if the runtime prevents defining extra properties on DOMException.
+            }
+            proxyState.settlePlayPromises(rejection);
             proxyState._playing = false;
             proxyState._seeking = false;
             proxyState.syncClock();
@@ -2211,14 +2252,171 @@
         }
     });
 
-    /** Add the overlay volume control to Jellyfin's playback settings menu. */
-    (function integrateVolumeControl() {
+    /** Add overlay controls to Jellyfin's playback settings menu. */
+    (function integrateOverlayControls() {
         const language = (document.documentElement.lang || navigator.language || '').toLowerCase();
-        const title = language.startsWith('zh')
-            ? (/^zh-(tw|hk|mo|hant)(-|$)/.test(language) ? '音量增強' : '音量增强')
-            : 'Audio boost';
-        let unregisterMenuItem;
+        const chinese = language.startsWith('zh');
+        const traditional = /^zh-(tw|hk|mo|hant)(-|$)/.test(language);
+        const controls = [
+            {
+                id: 'org.jellyfin.android.decoding-mode',
+                name: chinese ? (traditional ? '影片解碼模式' : '视频解码模式') : 'Video decoding mode',
+                icon: 'memory',
+                className: 'videoProxyDecodingMenuItem',
+                content: decodingChoices,
+                show: () => bridge.showDecodingMode()
+            },
+            {
+                id: 'org.jellyfin.android.audio-boost',
+                name: chinese ? (traditional ? '音量增強' : '音量增强') : 'Audio boost',
+                icon: 'volume_up',
+                className: 'videoProxyVolumeMenuItem',
+                content: volumeControls,
+                show: () => bridge.showVolumeControl()
+            }
+        ];
         let pendingSync = false;
+
+        function decodingChoices(settings, videoId, back) {
+            const list = document.createElement('div');
+            list.className = 'playerSettingsChoices';
+            const help = document.createElement('p');
+            list.append(help);
+            for (const mode of settings.modes) {
+                const selected = mode.id === settings.mode;
+                if (selected) help.textContent = mode.summary;
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'playerSettingsChoice';
+                button.setAttribute('aria-pressed', String(selected));
+                button.title = mode.summary;
+                const icon = document.createElement('span');
+                icon.className = 'material-icons ' + (selected ? 'check' : mode.id === 'FORCE_SOFTWARE' ? 'code' : 'memory');
+                icon.setAttribute('aria-hidden', 'true');
+                button.append(icon, mode.title);
+                button.addEventListener('click', () => {
+                    if (!selected) bridge.setDecodingMode(videoId, mode.id);
+                    back();
+                });
+                list.append(button);
+            }
+            return list;
+        }
+
+        function volumeControls(settings, videoId) {
+            const panel = document.createElement('div');
+            panel.className = 'videoVolumeControls';
+            panel.innerHTML = `
+                <p id="videoProxyVolumeHelp"></p>
+                <div class="videoVolumeValue" aria-hidden="true"></div>
+                <div class="videoVolumeStatus"></div>
+                <input type="range" min="0" step="1" aria-describedby="videoProxyVolumeHelp">
+                <div class="videoVolumeScale" aria-hidden="true" style="grid-template-columns:1fr 2fr 1fr">
+                    <span>0%</span><span>100%</span><span></span>
+                </div>`;
+            panel.querySelector('p').textContent = settings.volumeHelp;
+            panel.querySelector('.videoVolumeScale span:last-child').textContent = settings.maxVolume + '%';
+            const slider = panel.querySelector('input');
+            slider.max = settings.maxVolume;
+            slider.value = settings.volume;
+            slider.setAttribute('aria-label', settings.boosted);
+            const value = panel.querySelector('.videoVolumeValue');
+            const status = panel.querySelector('.videoVolumeStatus');
+            function render(percent) {
+                value.textContent = percent + '%';
+                status.textContent = percent === 0 ? settings.muted : percent < 100 ? settings.reduced
+                    : percent > 100 ? settings.boosted : settings.normal;
+                panel.classList.toggle('videoVolumeBoosted', percent > 100);
+                slider.setAttribute('aria-valuetext', value.textContent + ' · ' + status.textContent);
+            }
+            render(settings.volume);
+            slider.addEventListener('input', () => {
+                render(slider.valueAsNumber);
+                bridge.setVolumeBoost(videoId, slider.valueAsNumber);
+            });
+            return panel;
+        }
+
+        // The extension API normally closes the sheet before calling onSelect. Open a child
+        // page inside the same dialog when the web player supports its own navigation stack.
+        function openSettingsPage(event) {
+            const row = event.target.closest?.('.actionSheetMenuItem');
+            if (!row) return;
+            const control = controls.find(item => row.dataset.id === 'extension:' + item.id || row.classList.contains(item.className));
+            if (!control) return;
+            const dialog = row.closest('.actionSheet[data-player-menu="video-settings"]');
+            const close = dialog?.querySelector('.actionSheetHeaderClose, .btnCloseActionSheet');
+            const root = row.closest('.actionSheetContent');
+            if (!close || !root || root.hidden || !dialog.pushPage || !dialog.backToRoot) return;
+            const video = window.JellyfinPlayerIntegration?.getState?.().videoElement;
+            const state = video ? video._videoProxyState : Array.from(proxiedVideos.values())
+                .find(item => item.isProxied && item.originalVideo.isConnected);
+            if (!state?.isProxied || !state.originalVideo.isConnected) return;
+
+            const page = document.createElement('section');
+            page.className = 'playerSettingsPage';
+            page.innerHTML = `
+                <header>
+                    <button type="button"><span class="material-icons arrow_back" aria-hidden="true"></span></button>
+                    <h2></h2>
+                    <button type="button"><span class="material-icons close" aria-hidden="true"></span></button>
+                </header>
+                <div class="playerSettingsBody scrollY"></div>`;
+            const [previous, dismiss] = page.querySelectorAll('header button');
+            previous.setAttribute('aria-label', chinese ? '返回' : 'Back');
+            dismiss.setAttribute('aria-label', close.getAttribute('aria-label') || (chinese ? '关闭' : 'Close'));
+            const back = () => dialog.backToRoot();
+            previous.addEventListener('click', back);
+            dismiss.addEventListener('click', () => close.click());
+            page.querySelector('h2').textContent = control.name;
+            page.querySelector('.playerSettingsBody').append(
+                control.content(JSON.parse(bridge.getOverlaySettings()), state.videoId, back)
+            );
+            const title = dialog.getAttribute('aria-label');
+            const scroll = root.querySelector('.actionSheetColumns, .actionSheetScroller');
+            const offset = scroll?.scrollTop;
+            if (!dialog.pushPage(() => {
+                page.remove();
+                delete dialog.dataset.settingsPage;
+                if (title) dialog.setAttribute('aria-label', title);
+                else dialog.removeAttribute('aria-label');
+                root.hidden = false;
+                root.classList.add('playerSettingsReturning');
+                if (scroll) scroll.scrollTop = offset;
+                row.focus({ preventScroll: true });
+            })) return;
+
+            event.stopPropagation();
+            dialog.dataset.settingsPage = control.id;
+            dialog.setAttribute('aria-label', control.name);
+            root.classList.remove('playerSettingsReturning');
+            root.hidden = true;
+            dialog.append(page);
+            page.addEventListener('keydown', e => {
+                if (e.altKey || e.ctrlKey || e.metaKey) return;
+                if (['Escape', 'Back', 'BrowserBack'].includes(e.key)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) back();
+                } else if (e.key === 'Tab') {
+                    const buttons = page.querySelectorAll('button, input');
+                    const last = buttons.length - 1;
+                    if (e.target === buttons[e.shiftKey ? 0 : last]) {
+                        e.preventDefault();
+                        buttons[e.shiftKey ? last : 0].focus();
+                    }
+                } else if (e.key.startsWith('Arrow') && e.target.matches('button')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const buttons = Array.from(page.querySelectorAll('button, input'));
+                    const step = ['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 1;
+                    buttons[buttons.indexOf(e.target) + step]?.focus();
+                }
+            });
+            page.querySelector('input, [aria-pressed="true"]')?.focus();
+        }
+
+        document.addEventListener('click', openSettingsPage, true);
 
         function hasActiveProxy() {
             return Array.from(proxiedVideos.values()).some(state => state.isProxied && state.originalVideo.isConnected);
@@ -2228,57 +2426,62 @@
             const active = hasActiveProxy();
             const api = window.JellyfinPlayerIntegration;
             if (api?.version === 1 && typeof api.registerOsdSettingsMenuItem === 'function') {
-                if (active && !unregisterMenuItem) {
-                    unregisterMenuItem = api.registerOsdSettingsMenuItem({
-                        id: 'org.jellyfin.android.audio-boost',
-                        name: title,
-                        icon: 'volume_up',
-                        before: ['stats'],
-                        onSelect: ({ videoElement }) => {
-                            if (videoElement?.isConnected && videoElement._videoProxyState?.isProxied) {
-                                bridge.showVolumeControl();
+                for (const control of controls) {
+                    if (active && !control.unregister) {
+                        control.unregister = api.registerOsdSettingsMenuItem({
+                            id: control.id,
+                            name: control.name,
+                            icon: control.icon,
+                            before: ['stats'],
+                            onSelect: ({ videoElement }) => {
+                                if (videoElement?.isConnected && videoElement._videoProxyState?.isProxied) {
+                                    control.show();
+                                }
                             }
-                        }
-                    });
-                } else if (!active && unregisterMenuItem) {
-                    unregisterMenuItem();
-                    unregisterMenuItem = undefined;
+                        });
+                    } else if (!active && control.unregister) {
+                        control.unregister();
+                        control.unregister = undefined;
+                    }
                 }
-                document.querySelectorAll('.videoProxyVolumeMenuItem').forEach(item => item.remove());
+                document.querySelectorAll('.videoProxyOverlayMenuItem').forEach(item => item.remove());
                 return;
             }
 
             // Older web clients expose the video settings sheet through its playback data row.
             for (const stats of document.querySelectorAll('.actionSheet .actionSheetMenuItem[data-id="stats"]')) {
                 const menu = stats.closest('.actionSheet');
-                const existing = menu.querySelector('.videoProxyVolumeMenuItem');
                 if (!active) {
-                    existing?.remove();
+                    menu.querySelectorAll('.videoProxyOverlayMenuItem').forEach(item => item.remove());
                     continue;
                 }
-                if (existing) continue;
-
-                const item = stats.cloneNode(true);
-                const label = item.querySelector('.actionSheetItemText');
-                if (!label) continue;
-                label.textContent = title;
-                item.classList.add('videoProxyVolumeMenuItem');
-                // Let the sheet close normally without invoking a web settings action.
-                item.removeAttribute('data-id');
-                item.setAttribute('aria-haspopup', 'dialog');
-                const icon = item.querySelector('.actionsheetMenuItemIcon');
-                if (icon) {
-                    icon.classList.remove('info', 'check');
-                    icon.classList.add('volume_up');
-                    icon.style.removeProperty('visibility');
+                for (const control of controls) {
+                    if (!menu.querySelector('.' + control.className)) addMenuItem(menu, stats, control);
                 }
-                item.addEventListener('click', () => {
-                    menu.addEventListener('close', () => {
-                        if (hasActiveProxy()) bridge.showVolumeControl();
-                    }, { once: true });
-                }, { once: true });
-                stats.before(item);
             }
+        }
+
+        function addMenuItem(menu, stats, control) {
+            const item = stats.cloneNode(true);
+            const label = item.querySelector('.actionSheetItemText');
+            if (!label) return;
+            label.textContent = control.name;
+            item.classList.add('videoProxyOverlayMenuItem', control.className);
+            // Let the sheet close normally without invoking a web settings action.
+            item.removeAttribute('data-id');
+            item.setAttribute('aria-haspopup', 'dialog');
+            const icon = item.querySelector('.actionsheetMenuItemIcon');
+            if (icon) {
+                icon.classList.remove('info', 'check');
+                icon.classList.add(control.icon);
+                icon.style.removeProperty('visibility');
+            }
+            item.addEventListener('click', () => {
+                menu.addEventListener('close', () => {
+                    if (hasActiveProxy()) control.show();
+                }, { once: true });
+            }, { once: true });
+            stats.before(item);
         }
 
         function scheduleSync() {
@@ -2384,8 +2587,12 @@
                 -webkit-user-select: none;
                 -webkit-touch-callout: none;
                 cursor: pointer;
+                flex: 1;
+                direction: ltr;
+                text-align: left;
             }
             .videoProxyPlayerStats .videoProxyUrlTrack {
+                width: max-content;
                 display: inline-flex;
                 align-items: center;
                 white-space: nowrap;
@@ -2399,7 +2606,7 @@
                 display: none;
             }
             .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlText {
-                padding-inline-end: 3em;
+                margin-inline-end: 3em;
             }
             .videoProxyPlayerStats .videoProxyUrlValue.videoProxyUrlMarquee .videoProxyUrlClone {
                 display: inline-block;
@@ -2411,7 +2618,7 @@
                 animation-play-state: paused;
             }
             @keyframes videoProxyUrlScroll {
-                0%, 15% { transform: translateX(0); }
+                0% { transform: translateX(0); }
                 100% { transform: translateX(-50%); }
             }
             .playerStats .videoProxyBrowserStat { display: none !important; }
@@ -2431,7 +2638,11 @@
         `;
         document.documentElement.appendChild(style);
 
+        let scrollingUrl = '';
+        let scrollStartedAt = 0;
+
         function clearPanel() {
+            scrollingUrl = '';
             panel?.classList.remove('videoProxyPlayerStats');
             panel?.style.removeProperty('--vp-safe-left');
             panel?.style.removeProperty('--vp-safe-right');
@@ -2608,12 +2819,20 @@
             const primary = track.firstElementChild;
             if (!primary) return;
             const wasMarquee = element.classList.contains('videoProxyUrlMarquee');
-            const textWidth = wasMarquee ? primary.scrollWidth : primary.getBoundingClientRect().width;
+            const textWidth = primary.getBoundingClientRect().width;
             const overflow = textWidth > containerWidth + 1;
             if (overflow) {
                 if (!wasMarquee) element.classList.add('videoProxyUrlMarquee');
-                const travelWidth = primary.offsetWidth || textWidth;
-                const duration = Math.max(6, (travelWidth / 45) / 0.85);
+                const duration = Math.max(1, track.offsetWidth / 2 / 45);
+                // Jellyfin replaces the stats rows on refresh. Resume at the same scrolling position.
+                if (integration && !track.style.animationDelay) {
+                    const now = performance.now();
+                    if (scrollingUrl !== url) {
+                        scrollingUrl = url;
+                        scrollStartedAt = now;
+                    }
+                    track.style.animationDelay = '-' + ((now - scrollStartedAt) % (duration * 1000)) + 'ms';
+                }
                 const current = parseFloat(element.style.getPropertyValue('--vp-marquee-duration')) || 0;
                 if (Math.abs(duration - current) > 0.2) {
                     element.style.setProperty('--vp-marquee-duration', `${duration.toFixed(2)}s`);
@@ -2621,6 +2840,7 @@
             } else if (wasMarquee) {
                 element.classList.remove('videoProxyUrlMarquee');
                 element.style.removeProperty('--vp-marquee-duration');
+                track.style.removeProperty('animation-delay');
             }
         }
 

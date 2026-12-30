@@ -38,6 +38,7 @@ import org.jellyfin.mobile.BuildConfig
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.app.PLAYER_EVENT_CHANNEL
+import org.jellyfin.mobile.network.webdav.webDavMessage
 import org.jellyfin.mobile.player.interaction.PlayerEvent
 import org.jellyfin.mobile.player.interaction.PlayerLifecycleObserver
 import org.jellyfin.mobile.player.interaction.PlayerMediaSessionCallback
@@ -131,6 +132,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private val _error = MutableLiveData<String>()
     val error: LiveData<String> = _error
+    private val _webDavError = MutableLiveData<String?>()
+    val webDavError: LiveData<String?> = _webDavError
+
+    fun retryWebDav() {
+        val playback = (mediaSourceOrNull as? RemoteJellyfinMediaSource)?.webDav ?: return
+        _webDavError.value = null
+        playback.refresh()
+        playerOrNull?.prepare()
+    }
 
     private val eventLogger = EventLogger()
     private var analyticsCollector = buildAnalyticsCollector()
@@ -304,6 +314,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun load(jellyfinMediaSource: JellyfinMediaSource, exoMediaSource: MediaSource, playWhenReady: Boolean) {
         val player = playerOrNull ?: return
 
+        _webDavError.value = null
         player.setMediaSource(exoMediaSource)
         player.prepare()
 
@@ -784,6 +795,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             setupPlayer()
             queueManager.tryRestartPlayback()
         } else {
+            (mediaSourceOrNull as? RemoteJellyfinMediaSource)?.webDav?.let {
+                _webDavError.value = error.webDavMessage(getApplication(), it.name)
+                return
+            }
             Timber.w(error, "Playback error, attempting fallback")
             val startPosition = (playerOrNull?.currentPosition ?: 0L).milliseconds
             fallbackRetryJob?.cancel()

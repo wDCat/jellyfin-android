@@ -173,6 +173,7 @@ class QueueManager(
             subtitleStreamIndex = subtitleStreamIndex,
             enableDirectPlay = enableDirectPlay,
             enableDirectStream = enableDirectStream,
+            allowWebDav = true,
         ).onSuccess { jellyfinMediaSource ->
             // Ensure transcoding of the current element is stopped
             getCurrentMediaSourceOrNull()?.let { oldMediaSource ->
@@ -344,7 +345,8 @@ class QueueManager(
         externalSubtitleConfigurations: List<MediaItem.SubtitleConfiguration>
     ): MediaSource {
         val sourceInfo = source.sourceInfo
-        val (url, forcedMimeType) = when (source.playMethod) {
+        val webDav = (source as? RemoteJellyfinMediaSource)?.webDav
+        val (url, forcedMimeType) = if (webDav != null) webDav.displayUrl to null else when (source.playMethod) {
             PlayMethod.DIRECT_PLAY -> {
                 when (sourceInfo.protocol) {
                     MediaProtocol.FILE -> {
@@ -394,6 +396,7 @@ class QueueManager(
         val mediaItem = MediaItem.Builder()
             .setMediaId(source.itemId.toString())
             .setUri(url)
+            .setTag(webDav)
             .setMimeType(forcedMimeType)
             .setSubtitleConfigurations(externalSubtitleConfigurations)
             .build()

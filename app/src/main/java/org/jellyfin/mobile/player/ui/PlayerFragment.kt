@@ -27,6 +27,7 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.R
@@ -156,6 +157,17 @@ class PlayerFragment : Fragment(), BackPressInterceptor {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+
+        var webDavError: Snackbar? = null
+        viewModel.webDavError.observe(viewLifecycleOwner) { message ->
+            webDavError?.dismiss()
+            webDavError = message?.let {
+                Snackbar.make(playerView, it, Snackbar.LENGTH_INDEFINITE)
+                    .setTextMaxLines(4)
+                    .setAction(R.string.startup_probe_retry) { viewModel.retryWebDav() }
+                    .also { bar -> bar.show() }
+            }
+        }
 
         // Insets handling
         ViewCompat.setOnApplyWindowInsetsListener(playerBinding.root) { _, insets ->

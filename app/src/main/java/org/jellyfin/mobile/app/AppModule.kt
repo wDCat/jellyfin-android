@@ -37,6 +37,10 @@ import org.jellyfin.mobile.network.HostsConnectionListener
 import org.jellyfin.mobile.network.HostsMediaDataSourceFactory
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.network.Socks5Proxy
+import org.jellyfin.mobile.network.webdav.WebDavClient
+import org.jellyfin.mobile.network.webdav.WebDavMediaSourceFactory
+import org.jellyfin.mobile.network.webdav.WebDavMountResolver
+import org.jellyfin.mobile.network.webdav.WebDavMountStore
 import org.jellyfin.mobile.player.deviceprofile.DeviceProfileBuilder
 import org.jellyfin.mobile.player.interaction.PlayerEvent
 import org.jellyfin.mobile.player.mediasegments.MediaSegmentRepository
@@ -71,6 +75,9 @@ private const val TS_SEARCH_PACKETS = 1800
 val applicationModule = module {
     single { AppPreferences(androidApplication()) }
     single { CustomHosts(get()) }
+    single { WebDavMountStore(androidApplication()) }
+    single { WebDavMountResolver(get()) }
+    single { WebDavClient(get(), get()) }
     single { Socks5Proxy(get()) }
     single { AppLocalProxy(get(), get()) }
     single { HostsWebViewProxy(get(), get(), get()) }
@@ -115,7 +122,7 @@ val applicationModule = module {
 
     // Bridge interfaces
     single { NativePlayer(get(), get(), get(named(PLAYER_EVENT_CHANNEL))) }
-    single { VideoProxyBridge(get(), get(named(VIDEO_PROXY_EVENT_CHANNEL))) }
+    single { VideoProxyBridge(get(), get(named(VIDEO_PROXY_EVENT_CHANNEL)), get(), androidApplication().resources) }
     single { MediaSegments(get()) }
 
     // ViewModels
@@ -131,7 +138,7 @@ val applicationModule = module {
     single { ConnectionHelper(get(), get()) }
 
     // Media player helpers
-    single { MediaSourceResolver(get()) }
+    single { MediaSourceResolver(get(), get()) }
     single { DeviceProfileBuilder(get()) }
     single { QualityOptionsProvider() }
     single { MediaSegmentRepository() }
@@ -203,7 +210,8 @@ val applicationModule = module {
                 },
             )
         }
-        DefaultMediaSourceFactory(get<CacheDataSource.Factory>(), extractorsFactory)
+        val upstream = get<CacheDataSource.Factory>()
+        WebDavMediaSourceFactory(DefaultMediaSourceFactory(upstream, extractorsFactory), upstream, extractorsFactory, get())
     }
 
     single(createdAtStart = true) { StorageManager(get(), get()) }

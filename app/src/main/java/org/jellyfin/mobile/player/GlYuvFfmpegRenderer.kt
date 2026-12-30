@@ -244,14 +244,24 @@ internal class GlYuvFfmpegRenderer(
                 return false
             }
         }
+        var createdSurface = false
         if (eglSurface == EGL14.EGL_NO_SURFACE) {
             eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, SURFACE_ATTRIBS, 0)
             if (eglSurface == EGL14.EGL_NO_SURFACE) return false
+            createdSurface = true
         }
-        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-            Timber.w("eglMakeCurrent failed: 0x%x", EGL14.eglGetError())
-            releaseEglSurface()
-            return false
+        val needsMakeCurrent = createdSurface ||
+            EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) != eglSurface ||
+            EGL14.eglGetCurrentContext() != eglContext
+        if (needsMakeCurrent) {
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                Timber.w("eglMakeCurrent failed: 0x%x", EGL14.eglGetError())
+                releaseEglSurface()
+                return false
+            }
+            if (createdSurface) {
+                EGL14.eglSwapInterval(eglDisplay, 0)
+            }
         }
         if (program == 0 && !initGl()) {
             releaseEgl()
