@@ -105,12 +105,14 @@ class ActivityEventHandler(
                 }
             }
             is ActivityEvent.OpenSettings -> {
+                dismissStartupOverlayImmediate()
                 supportFragmentManager.addFragment<SettingsFragment>(bundleOf(WEB_SETTINGS_COLORS_ARG to event.webColors))
             }
             ActivityEvent.SelectServer -> {
                 mainViewModel.resetServer()
             }
             ActivityEvent.ExitApp -> exitApp()
+            ActivityEvent.WebappFirstScreenReady -> onWebappFirstScreenReady()
         }
     }
 

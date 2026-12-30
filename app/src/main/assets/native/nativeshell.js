@@ -55,6 +55,35 @@ function getClientSettingsColors() {
     return colors.primary && colors.surface ? JSON.stringify(colors) : null;
 }
 
+// Web uses "strm" for remote sources and stores the preference per user.
+function syncRemoteSourcePreference() {
+    const backupKey = 'jellyfin.android.socks5.preferredVideoVersion';
+    try {
+        const enabled = window.NativeShell.shouldAutoPreferStrmVideoVersion();
+        const userId = enabled && window.ApiClient?.getCurrentUserId?.();
+        if (enabled && !userId) return; // ApiClient is initialized after NativeShell.
+        const key = userId ? userId + '-preferredVideoVersion' : null;
+        const backup = JSON.parse(localStorage.getItem(backupKey) || 'null');
+
+        // Keep the original value across reloads and restore it on account or route changes.
+        if (backup && backup.key !== key) {
+            if (localStorage.getItem(backup.key) === 'strm') {
+                if (backup.value === null) localStorage.removeItem(backup.key);
+                else localStorage.setItem(backup.key, backup.value);
+            }
+            localStorage.removeItem(backupKey);
+        }
+
+        if (!key) return;
+        const value = localStorage.getItem(key);
+        if (value === 'strm') return;
+        localStorage.setItem(backupKey, JSON.stringify({ key, value }));
+        localStorage.setItem(key, 'strm');
+    } catch (error) {
+        console.warn('Could not sync the SOCKS5 playback source preference', error);
+    }
+}
+
 window.NativeShell = {
     enableFullscreen() {
         window.NativeInterface.enableFullscreen();
@@ -114,7 +143,7 @@ window.NativeShell = {
     },
 
     shouldAutoPreferStrmVideoVersion() {
-        return Boolean(window.NativeInterface?.shouldAutoPreferStrmVideoVersion?.());
+        return Boolean(window.NativeInterface?.shouldAutoPreferStrmVideoVersion?.()) && this.isConnectedViaSocks5();
     },
 
     isConnectedViaSocks5() {
@@ -202,3 +231,10 @@ window.NativeShell.AppHost = {
     });
     observer.observe(document.body, { childList: true, subtree: true });
 })();
+
+syncRemoteSourcePreference();
+window.addEventListener('pageshow', syncRemoteSourcePreference);
+window.addEventListener('hashchange', syncRemoteSourcePreference);
+document.addEventListener('viewbeforeshow', syncRemoteSourcePreference, true);
+document.addEventListener('viewshow', syncRemoteSourcePreference, true);
+document.addEventListener('visibilitychange', syncRemoteSourcePreference);

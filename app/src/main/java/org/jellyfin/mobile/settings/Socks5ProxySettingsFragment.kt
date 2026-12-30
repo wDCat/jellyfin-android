@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -20,11 +21,13 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewFeature
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.mobile.MainActivity
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.databinding.FragmentSocks5ProxySettingsBinding
@@ -32,6 +35,7 @@ import org.jellyfin.mobile.network.AppLocalProxy
 import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.Socks5Connector
 import org.jellyfin.mobile.network.Socks5IpRuleParser
+import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.Socks5ProxyConfig
 import org.jellyfin.mobile.network.Socks5ProxyParser
 import org.koin.android.ext.android.inject
@@ -41,14 +45,17 @@ import com.google.android.material.R as MaterialR
 
 class Socks5ProxySettingsFragment : Fragment() {
     private val appPreferences: AppPreferences by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
     private val customHosts: CustomHosts by inject()
     private val localProxy: AppLocalProxy by inject()
 
     private var binding: FragmentSocks5ProxySettingsBinding? = null
     private var syncingFields = false
     private var hadSavedConfig = false
+    private var initialSocks5Active = false
     private var proxyOverrideSupported = false
     private var testJob: Job? = null
+    private var restartDialog: AlertDialog? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val localInflater = inflater.cloneInContext(requireContext().withSettingsTheme(arguments?.getString(WEB_SETTINGS_COLORS_ARG)))
@@ -62,6 +69,7 @@ class Socks5ProxySettingsFragment : Fragment() {
         val views = checkNotNull(binding)
         proxyOverrideSupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
         hadSavedConfig = appPreferences.hasSocks5ProxyConfig
+        initialSocks5Active = socks5Proxy.config != null
 
         setupInsetsAndChrome(views)
         setupInitialValues(views)
@@ -71,6 +79,8 @@ class Socks5ProxySettingsFragment : Fragment() {
     override fun onDestroyView() {
         testJob?.cancel()
         testJob = null
+        restartDialog?.dismiss()
+        restartDialog = null
         binding = null
         super.onDestroyView()
     }
@@ -400,7 +410,31 @@ class Socks5ProxySettingsFragment : Fragment() {
             )
         }
         hideKeyboard(views.root)
-        requireActivity().onBackPressedDispatcher.onBackPressed()
+        val isNowActive = socks5Proxy.config != null
+        if (isNowActive != initialSocks5Active) {
+            initialSocks5Active = isNowActive
+            showRestartDialog(views.root)
+        } else {
+            requireActivity().onBackPressedDispatcher.onBackPressed()
+        }
+    }
+
+    private fun showRestartDialog(anchor: View) {
+        restartDialog?.dismiss()
+        restartDialog = MaterialAlertDialogBuilder(anchor.context)
+            .setTitle(R.string.socks5_proxy_restart_dialog_title)
+            .setMessage(R.string.socks5_proxy_restart_dialog_message)
+            .setPositiveButton(R.string.socks5_proxy_restart_now) { _, _ ->
+                (activity as? MainActivity)?.restartApp()
+            }
+            .setNegativeButton(R.string.socks5_proxy_restart_later) { _, _ ->
+                requireActivity().onBackPressedDispatcher.onBackPressed()
+            }
+            .setOnCancelListener {
+                requireActivity().onBackPressedDispatcher.onBackPressed()
+            }
+            .setOnDismissListener { restartDialog = null }
+            .show()
     }
 
     private fun hideKeyboard(view: View) {

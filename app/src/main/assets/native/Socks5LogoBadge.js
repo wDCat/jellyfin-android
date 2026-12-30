@@ -21,8 +21,20 @@
             user-select: none;
             -webkit-user-select: none;
             display: inline-flex;
-            align-items: center;
-            justify-content: center;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 1px;
+            width: max-content;
+            direction: ltr;
+            transform: translateY(-0.55em);
+        }
+
+        .${BADGE_CLASS} > span + span {
+            margin-left: 0.65em;
+        }
+
+        .${BADGE_CLASS} > span {
+            transform: rotate(-10deg);
             padding: 1px 3px;
             border-radius: 999px;
             font-family: system-ui, -apple-system, Roboto, sans-serif;
@@ -35,7 +47,6 @@
             color: var(--md-sys-color-on-primary-container, #ffffff);
             border: 1px solid var(--md-sys-color-surface, rgba(255, 255, 255, 0.25));
             box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-            transform: translate(-100%, -100%);
         }
     `;
     document.head.appendChild(style);
@@ -43,7 +54,11 @@
     const badge = document.createElement('span');
     badge.className = BADGE_CLASS;
     badge.setAttribute('aria-hidden', 'true');
-    badge.textContent = 'socks';
+    const socksFlag = document.createElement('span');
+    socksFlag.textContent = 'socks';
+    const strmFlag = document.createElement('span');
+    strmFlag.textContent = 'remote';
+    badge.append(socksFlag, strmFlag);
 
     const SKIN_LOGO_SELECTORS = [
         '.pageTitle.pageTitleWithDefaultLogo',
@@ -75,6 +90,7 @@
         if (forceRefresh || cachedSocks5Active === null || cachedHostname !== hostname) {
             cachedHostname = hostname;
             cachedSocks5Active = Boolean(bridge.isConnectedViaSocks5(hostname));
+            strmFlag.hidden = !cachedSocks5Active || !bridge.shouldAutoPreferStrmVideoVersion?.();
         }
         return cachedSocks5Active;
     }
@@ -111,26 +127,19 @@
         };
     }
 
-    function computeTriangleFromBox(box, mediaStyle, direction) {
-        if (box.width < MIN_DIM || box.height < MIN_DIM) return null;
-        const aspect = box.width / box.height;
-        const isWideBanner = aspect > WIDE_BANNER_ASPECT;
-        const isRtl = (direction || mediaStyle.direction) === 'rtl';
+    function computeLogoBounds(box, mediaStyle) {
+        const ratio = box.width / box.height > WIDE_BANNER_ASPECT ? BANNER_ASPECT_RATIO : 1;
+        const height = Math.min(box.height, box.width / ratio);
+        if (height < MIN_DIM) return null;
+        const width = height * ratio;
         const { posX, posY } = getImagePosition(mediaStyle);
-        if (isWideBanner) {
-            const triSize = Math.min(box.height, box.width / BANNER_ASPECT_RATIO);
-            if (triSize < MIN_DIM) return null;
-            const renderedW = triSize * BANNER_ASPECT_RATIO;
-            const imgLeft = box.left + (box.width - renderedW) * posX;
-            const imgTop = box.top + (box.height - triSize) * posY;
-            const left = isRtl ? (imgLeft + renderedW - triSize) : imgLeft;
-            return { left, top: imgTop, right: left + triSize, bottom: imgTop + triSize, size: triSize };
-        }
-        const triSize = Math.min(box.width, box.height);
-        if (triSize < MIN_DIM) return null;
-        const left = box.left + (box.width - triSize) * posX;
-        const top = box.top + (box.height - triSize) * posY;
-        return { left, top, right: left + triSize, bottom: top + triSize, size: triSize };
+        const left = box.left + (box.width - width) * posX;
+        return {
+            left,
+            right: left + width,
+            top: box.top + (box.height - height) * posY,
+            height,
+        };
     }
 
     function parsePx(value) {
@@ -138,7 +147,7 @@
         return Number.isFinite(num) ? num : NaN;
     }
 
-    function getTriangleBox(logoEl) {
+    function getLogoBounds(logoEl) {
         if (!logoEl || !logoEl.isConnected || logoEl.closest('.hide') || logoEl.parentElement?.closest('[aria-hidden="true"]')) {
             return null;
         }
@@ -165,7 +174,7 @@
                 innerStyle.visibility !== 'hidden' &&
                 parseFloat(innerStyle.opacity) > 0.01
             ) {
-                return computeTriangleFromBox(innerRect, innerStyle, computedStyle.direction);
+                return computeLogoBounds(innerRect, innerStyle);
             }
         }
 
@@ -190,24 +199,23 @@
                     const top = hasAbsPos && Number.isFinite(beforeTop)
                         ? rect.top + beforeTop
                         : rect.top + (rect.height - beforeHeight) / 2;
-                    return computeTriangleFromBox(
+                    return computeLogoBounds(
                         { left, top, right: left + beforeWidth, bottom: top + beforeHeight, width: beforeWidth, height: beforeHeight },
                         beforeStyle,
-                        computedStyle.direction,
                     );
                 }
             }
         }
 
-        return computeTriangleFromBox(rect, computedStyle, computedStyle.direction);
+        return computeLogoBounds(rect, computedStyle);
     }
 
     function findFirstInHeader(header, selectors) {
         for (const selector of selectors) {
             const candidates = header.querySelectorAll(selector);
             for (const candidate of candidates) {
-                const tri = getTriangleBox(candidate);
-                if (tri) return { header, logo: candidate, tri };
+                const bounds = getLogoBounds(candidate);
+                if (bounds) return { header, logo: candidate, bounds };
             }
         }
         return null;
@@ -274,7 +282,7 @@
             return;
         }
 
-        const { header, logo, tri } = found;
+        const { header, logo, bounds } = found;
         setActiveHeader(header);
 
         const nextHost = logo.closest('.headerTop') || header;
@@ -295,16 +303,23 @@
         }
 
         const hostRect = activeHost.getBoundingClientRect();
-        const offsetX = Math.round(tri.size * 0.22);
-        const offsetY = Math.round(tri.size * 0.18);
-        const fontSize = Math.max(6.5, Math.min(9.5, +(tri.size * 0.34).toFixed(1)));
-        badge.style.left = `${(tri.right - hostRect.left - activeHost.clientLeft + offsetX).toFixed(1)}px`;
-        badge.style.top = `${(tri.bottom - hostRect.top - activeHost.clientTop + offsetY).toFixed(1)}px`;
+        const offsetX = Math.round(bounds.height * 0.1);
+        const fontSize = Math.max(6.5, Math.min(9.5, +(bounds.height * 0.34).toFixed(1)));
+        badge.style.top = `${(bounds.top - hostRect.top - activeHost.clientTop).toFixed(1)}px`;
         badge.style.fontSize = `${fontSize}px`;
 
         if (badge.parentNode !== activeHost) {
             activeHost.appendChild(badge);
         }
+
+        // Leave room for the tilted corners even when the header is narrower than the viewport.
+        const rightEdge = Math.min(hostRect.right, document.documentElement.clientWidth);
+        const maxLeft = rightEdge - badge.offsetWidth - 3;
+        const preferredLeft = bounds.right + offsetX;
+        const left = preferredLeft <= maxLeft
+            ? preferredLeft
+            : Math.min(bounds.left - offsetX - badge.offsetWidth, maxLeft);
+        badge.style.left = `${(Math.max(3, left) - hostRect.left - activeHost.clientLeft).toFixed(1)}px`;
     }
 
     function scheduleSync() {

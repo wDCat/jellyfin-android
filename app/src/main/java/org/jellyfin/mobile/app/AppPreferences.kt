@@ -104,6 +104,10 @@ class AppPreferences(context: Context) {
         enabled: Boolean,
         config: Socks5ProxyConfig?,
         autoDataSaver: Boolean? = null,
+    fun flush() {
+        sharedPreferences.edit(commit = true) {}
+    }
+
         autoPreferStrm: Boolean? = null,
         ipRules: String? = null,
     ) {

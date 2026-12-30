@@ -299,8 +299,8 @@
     <string name="socks5_proxy_enable_summary">Applies to WebView, API, images, downloads, and media playback.</string>
     <string name="socks5_proxy_auto_data_saver_title">Auto-enable web data saver</string>
     <string name="socks5_proxy_auto_data_saver_summary">Automatically enable Jellyfin Web data saver mode (low-resolution artwork) when connecting via SOCKS5, and restore your previous setting when disconnected.</string>
-    <string name="socks5_proxy_auto_prefer_strm_title">Auto-prefer STRM video versions</string>
-    <string name="socks5_proxy_auto_prefer_strm_summary">Automatically prefer STRM versions in Jellyfin Web when connecting via SOCKS5, and restore your previous setting when disconnected.</string>
+    <string name="socks5_proxy_auto_prefer_strm_title">Prefer remote playback sources</string>
+    <string name="socks5_proxy_auto_prefer_strm_summary">Prefer remote sources in Jellyfin Web while connected via SOCKS5. Restore the previous preference when disconnected.</string>
     <string name="socks5_proxy_import_section">Quick import</string>
     <string name="socks5_proxy_link_hint">SOCKS5 link</string>
     <string name="socks5_proxy_link_helper">Supports socks5://, socks5h://, socks://, tg://socks, https://t.me/socks, Base64 links, or host:port.</string>
@@ -339,6 +339,10 @@
     <string name="pref_category_developer">Developer options</string>
     <string name="pref_end_process_on_exit_title">End process on exit</string>
     <string name="pref_end_process_on_exit_summary">Stop the app process when pressing Back to exit.</string>
+    <string name="socks5_proxy_restart_dialog_title">Restart app?</string>
+    <string name="socks5_proxy_restart_dialog_message">SOCKS5 proxy settings have changed. Restart the app now for the changes to take full effect?</string>
+    <string name="socks5_proxy_restart_now">Restart now</string>
+    <string name="socks5_proxy_restart_later">Later</string>
     <string name="pref_clear_cache_on_startup_title">Clear cache on cold start</string>
     <string name="pref_clear_cache_on_startup_summary">Clear app and WebView caches when the app process starts.</string>
     <string name="toast_startup_cache_cleared">Cache cleared</string>
@@ -374,3 +378,5 @@
     <string name="startup_probe_error_http">Server returned HTTP %1$d</string>
     <string name="startup_probe_error_network">Network error: %1$s</string>
 </resources>
+    <string name="startup_probe_enable_socks5_retry">Enable SOCKS5 and retry</string>
+    <string name="startup_probe_disable_socks5_retry">Disable SOCKS5 and retry</string>

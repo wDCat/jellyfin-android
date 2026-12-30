@@ -1,13 +1,19 @@
 package org.jellyfin.mobile.setup
 
 import android.os.Bundle
+import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewFeature
+import com.google.android.material.color.MaterialColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -18,6 +24,7 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jellyfin.mobile.MainViewModel
 import org.jellyfin.mobile.R
+import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.databinding.FragmentStartupProbeBinding
 import org.jellyfin.mobile.events.ActivityEvent
@@ -39,9 +46,11 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
+import com.google.android.material.R as MaterialR
 
 class StartupProbeFragment : Fragment() {
     private val mainViewModel: MainViewModel by activityViewModel()
+    private val appPreferences: AppPreferences by inject()
     private val okHttpClient: OkHttpClient by inject()
     private val customHosts: CustomHosts by inject()
     private val socks5Proxy: Socks5Proxy by inject()
@@ -81,14 +90,31 @@ class StartupProbeFragment : Fragment() {
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        return FragmentStartupProbeBinding.inflate(inflater, container, false).also {
+        val localInflater = inflater.cloneInContext(ContextThemeWrapper(requireContext(), R.style.AppTheme_Settings))
+        return FragmentStartupProbeBinding.inflate(localInflater, container, false).also {
             _binding = it
         }.root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.startupScrollView) { target, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            target.updatePadding(
+                left = insets.left,
+                top = insets.top,
+                right = insets.right,
+                bottom = insets.bottom,
+            )
+            windowInsets
+        }
         binding.startupRetryButton.setOnClickListener { startProbe() }
+        binding.startupToggleSocks5Button.setOnClickListener {
+            appPreferences.setSocks5ProxyEnabled(!appPreferences.socks5ProxyEnabled)
+            startProbe()
+        }
         binding.startupSwitchServerButton.setOnClickListener {
             probeJob?.cancel()
             mainViewModel.resetServer()
@@ -125,9 +151,14 @@ class StartupProbeFragment : Fragment() {
             R.string.startup_probe_connecting
         }
         currentBinding.startupProgress.isVisible = true
+        currentBinding.startupErrorCard.isVisible = false
         currentBinding.startupActionsContainer.isVisible = false
+        currentBinding.startupStatusText.setTextAppearance(MaterialR.style.TextAppearance_Material3_TitleMedium)
+        currentBinding.startupStatusText.setTextColor(
+            MaterialColors.getColor(currentBinding.startupStatusText, MaterialR.attr.colorOnSurface),
+        )
         currentBinding.startupStatusText.setText(statusRes)
-        currentBinding.startupDetailText.text = server.hostname
+        currentBinding.startupServerText.text = server.hostname
 
         val probeUrl = "${server.hostname.trimEnd('/')}$PROBE_PATH"
         probeJob = viewLifecycleOwner.lifecycleScope.launch {
@@ -159,9 +190,29 @@ class StartupProbeFragment : Fragment() {
     private fun showFailure(currentBinding: FragmentStartupProbeBinding, detail: String) {
         lastProbeFailed = true
         currentBinding.startupProgress.isVisible = false
+        currentBinding.startupErrorCard.isVisible = true
         currentBinding.startupActionsContainer.isVisible = true
+        currentBinding.startupStatusText.setTextAppearance(MaterialR.style.TextAppearance_Material3_HeadlineSmall)
+        currentBinding.startupStatusText.setTextColor(
+            MaterialColors.getColor(currentBinding.startupStatusText, MaterialR.attr.colorOnSurface),
+        )
         currentBinding.startupStatusText.setText(R.string.startup_probe_failed)
+        currentBinding.startupServerText.text = server.hostname
         currentBinding.startupDetailText.text = detail
+
+        val proxyOverrideSupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+        val socks5Enabled = appPreferences.socks5ProxyEnabled
+        val canToggleSocks5 = proxyOverrideSupported && (socks5Enabled || socks5Proxy.savedConfig != null)
+        currentBinding.startupToggleSocks5Button.isVisible = canToggleSocks5
+        if (canToggleSocks5) {
+            currentBinding.startupToggleSocks5Button.setText(
+                if (socks5Enabled) {
+                    R.string.startup_probe_disable_socks5_retry
+                } else {
+                    R.string.startup_probe_enable_socks5_retry
+                },
+            )
+        }
     }
 
     private fun formatProbeError(error: Throwable): String = when (error) {

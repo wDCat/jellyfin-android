@@ -216,8 +216,8 @@
     <string name="socks5_proxy_enable_summary">对 WebView、API、图片、下载及音视频播放生效。</string>
     <string name="socks5_proxy_auto_data_saver_title">自动开启网页省流量模式</string>
     <string name="socks5_proxy_auto_data_saver_summary">通过 SOCKS5 代理连接时自动开启 Jellyfin Web 省流量模式（加载低分辨率插图），未通过 SOCKS5 连接时自动恢复原设置。</string>
-    <string name="socks5_proxy_auto_prefer_strm_title">自动优先播放 STRM 版本</string>
-    <string name="socks5_proxy_auto_prefer_strm_summary">通过 SOCKS5 代理连接时自动勾选 Jellyfin Web 优先播放 STRM 版本，未通过 SOCKS5 连接时自动恢复原设置。</string>
+    <string name="socks5_proxy_auto_prefer_strm_title">自动优先播放远程源</string>
+    <string name="socks5_proxy_auto_prefer_strm_summary">通过 SOCKS5 连接时，将 Jellyfin Web 的播放源偏好设为远程源，断开后恢复原设置。</string>
     <string name="socks5_proxy_import_section">快速导入</string>
     <string name="socks5_proxy_link_hint">SOCKS5 链接</string>
     <string name="socks5_proxy_link_helper">支持 socks5://、socks5h://、socks://、tg://socks、https://t.me/socks、Base64 链接或 主机:端口。</string>
@@ -251,6 +251,10 @@
     <string name="pref_npu_ignore_budget_title">忽略 NPU 帧预算</string>
     <string name="pref_npu_ignore_budget_summary">供测试使用。模型过慢时仍使用 NPU，播放可能卡顿。</string>
     <string name="pref_npu_bench_title">NPU 性能测试</string>
+    <string name="socks5_proxy_restart_dialog_title">重启应用？</string>
+    <string name="socks5_proxy_restart_dialog_message">SOCKS5 代理状态已更改，是否立即重启应用以完全生效？</string>
+    <string name="socks5_proxy_restart_now">立即重启</string>
+    <string name="socks5_proxy_restart_later">稍后</string>
     <string name="pref_npu_bench_single_title">NPU 单模型测试</string>
     <string name="pref_npu_bench_preset_title">NPU 预设测试</string>
     <string name="pref_npu_bench_preset_summary">按播放顺序测量预设的 NPU 步骤</string>
@@ -361,3 +365,5 @@
     <string name="startup_probe_error_http">服务器返回错误 (HTTP %1$d)</string>
     <string name="startup_probe_error_network">网络错误：%1$s</string>
 </resources>
+    <string name="startup_probe_enable_socks5_retry">开启 SOCKS5 并重试</string>
+    <string name="startup_probe_disable_socks5_retry">关闭 SOCKS5 并重试</string>

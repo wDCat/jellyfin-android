@@ -11,6 +11,8 @@ import android.os.IBinder
 import android.os.Process
 import android.provider.Settings
 import android.view.OrientationEventListener
+import android.view.View
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -18,7 +20,9 @@ import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.splashscreen.SplashScreen
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
@@ -29,6 +33,8 @@ import kotlinx.coroutines.launch
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.events.ActivityEventHandler
+import org.jellyfin.mobile.network.HostsWebViewProxy
+import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.player.cast.Chromecast
 import org.jellyfin.mobile.player.cast.IChromecast
 import org.jellyfin.mobile.player.ui.PlayerFragment
@@ -51,9 +57,12 @@ import org.koin.android.ext.android.get
 import org.koin.android.ext.android.inject
 import org.koin.androidx.fragment.android.setupKoinFragmentFactory
 import org.koin.androidx.viewmodel.ext.android.viewModel
+import timber.log.Timber
 
 class MainActivity : AppCompatActivity() {
     private val appPreferences: AppPreferences by inject()
+    private val hostsWebViewProxy: HostsWebViewProxy by inject()
+    private val socks5Proxy: Socks5Proxy by inject()
     private val activityEventHandler: ActivityEventHandler = get()
     val mainViewModel: MainViewModel by viewModel()
     val bluetoothPermissionHelper: BluetoothPermissionHelper = BluetoothPermissionHelper(this, get())
@@ -63,6 +72,15 @@ class MainActivity : AppCompatActivity() {
     private var exitProcessOnDestroy = false
     private var startedDirectlyInSettings = false
     private var pendingOpenSettings = false
+    private var startupOverlayDismissed = false
+    private var startupSplashOverlay: View? = null
+    private var startupSplashStatusContainer: View? = null
+    private var startupSplashStatusText: TextView? = null
+    private var startupSplashServerText: TextView? = null
+    private val startupOverlayTimeoutRunnable = Runnable {
+        Timber.w("Startup overlay safety timeout reached (%dms)", STARTUP_OVERLAY_TIMEOUT_MS)
+        dismissStartupOverlay(animate = true)
+    }
 
     var serviceBinder: RemotePlayerService.ServiceBinder? = null
         private set
@@ -101,7 +119,11 @@ class MainActivity : AppCompatActivity() {
 
         if (startedDirectlyInSettings && !supportFragmentManager.isStateSaved) {
             startedDirectlyInSettings = false
-            handleServerState(mainViewModel.serverState.value, mainViewModel.verifiedServerId.value)
+            handleServerState(
+                mainViewModel.serverState.value,
+                mainViewModel.verifiedServerId.value,
+                mainViewModel.probeFailedServerId.value,
+            )
             return@callback
         }
 
@@ -134,11 +156,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    internal fun restartApp() {
+        appPreferences.flush()
+        stopService(Intent(this, RemotePlayerService::class.java))
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        startActivity(intent)
+        Process.killProcess(Process.myPid())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition {
             !startedDirectlyInSettings && mainViewModel.serverState.value is ServerState.Pending
         }
+        setupSplashExitListener(splashScreen)
         setupKoinFragmentFactory()
         // The app uses a dark background regardless of the system theme.
         enableEdgeToEdge(
@@ -147,9 +180,11 @@ class MainActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        initStartupOverlay(savedInstanceState)
 
         // Check WebView support
         if (!isWebViewSupported()) {
+            dismissStartupOverlayImmediate()
             AlertDialog.Builder(this).apply {
                 setTitle(R.string.dialog_web_view_not_supported)
                 setMessage(R.string.dialog_web_view_not_supported_message)
@@ -168,6 +203,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Pre-warm process-wide WebView proxy rules as early as possible.
+        hostsWebViewProxy.ensureApplied {}
+
         // Bind player service
         bindService(Intent(this, RemotePlayerService::class.java), serviceConnection, Service.BIND_AUTO_CREATE)
 
@@ -178,16 +216,23 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null && intent?.action == Constants.ACTION_OPEN_SETTINGS) {
             startedDirectlyInSettings = true
             intent.action = null
+            dismissStartupOverlayImmediate()
             supportFragmentManager.replaceFragment<SettingsFragment>()
+        } else if (startedDirectlyInSettings) {
+            dismissStartupOverlayImmediate()
         }
 
         // Load UI
         lifecycleScope.launch {
-            combine(mainViewModel.serverState, mainViewModel.verifiedServerId) { state, verifiedId ->
-                state to verifiedId
-            }.collectLatest { (state, verifiedId) ->
+            combine(
+                mainViewModel.serverState,
+                mainViewModel.verifiedServerId,
+                mainViewModel.probeFailedServerId,
+            ) { state, verifiedId, probeFailedId ->
+                Triple(state, verifiedId, probeFailedId)
+            }.collectLatest { (state, verifiedId, probeFailedId) ->
                 lifecycle.withStarted {
-                    handleServerState(state, verifiedId)
+                    handleServerState(state, verifiedId, probeFailedId)
                 }
             }
         }
@@ -220,6 +265,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_STARTED_DIRECTLY_IN_SETTINGS, startedDirectlyInSettings)
+        outState.putBoolean(STATE_STARTUP_OVERLAY_DISMISSED, startupOverlayDismissed)
     }
 
     override fun onPostResume() {
@@ -234,6 +280,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsFromShortcut() {
+        dismissStartupOverlayImmediate()
         val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
         if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) {
             return
@@ -246,7 +293,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleServerState(state: ServerState, verifiedServerId: Long?) {
+    private fun setupSplashExitListener(splashScreen: SplashScreen) {
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
+            // Keep the overlay icon at the spec 288dp size from activity_main.xml;
+            // splashScreenView.iconView can report 192dp on Android 12+ with an internal scale.
+            splashScreenView.remove()
+        }
+    }
+
+    private fun initStartupOverlay(savedInstanceState: Bundle?) {
+        startupSplashOverlay = findViewById(R.id.startup_splash_overlay)
+        startupSplashStatusContainer = findViewById(R.id.startup_splash_status_container)
+        startupSplashStatusText = findViewById(R.id.startup_splash_status_text)
+        startupSplashServerText = findViewById(R.id.startup_splash_server_text)
+        if (savedInstanceState?.getBoolean(STATE_STARTUP_OVERLAY_DISMISSED) == true) {
+            dismissStartupOverlayImmediate()
+        }
+    }
+
+    private fun updateStartupOverlayStatus(server: ServerEntity, isConnected: Boolean) {
+        if (startupOverlayDismissed) return
+        val statusContainer = startupSplashStatusContainer ?: return
+        val statusRes = when {
+            isConnected -> R.string.startup_probe_connected
+            socks5Proxy.config != null -> R.string.startup_probe_connecting_via_proxy
+            else -> R.string.startup_probe_connecting
+        }
+        startupSplashStatusText?.setText(statusRes)
+        startupSplashServerText?.text = server.hostname
+        if (!statusContainer.isVisible) {
+            statusContainer.alpha = 0f
+            statusContainer.isVisible = true
+            statusContainer.animate()
+                .alpha(1f)
+                .setDuration(STARTUP_STATUS_FADE_DURATION_MS)
+                .start()
+        }
+    }
+
+    internal fun onWebappFirstScreenReady() {
+        (mainViewModel.serverState.value as? ServerState.Available)?.let { available ->
+            mainViewModel.markWebappReady(available.server.id)
+        }
+        dismissStartupOverlay(animate = true)
+    }
+
+    internal fun dismissStartupOverlayImmediate() {
+        dismissStartupOverlay(animate = false)
+    }
+
+    private fun dismissStartupOverlay(animate: Boolean) {
+        if (startupOverlayDismissed) return
+        startupOverlayDismissed = true
+        val overlay = startupSplashOverlay ?: return
+        overlay.removeCallbacks(startupOverlayTimeoutRunnable)
+        if (!overlay.isVisible) return
+        if (animate) {
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(STARTUP_OVERLAY_FADE_DURATION_MS)
+                .withEndAction {
+                    overlay.isVisible = false
+                }
+                .start()
+        } else {
+            overlay.animate().cancel()
+            overlay.alpha = 0f
+            overlay.isVisible = false
+        }
+    }
+
+    private fun scheduleStartupOverlayTimeout() {
+        if (startupOverlayDismissed) return
+        val overlay = startupSplashOverlay ?: return
+        overlay.removeCallbacks(startupOverlayTimeoutRunnable)
+        overlay.postDelayed(startupOverlayTimeoutRunnable, STARTUP_OVERLAY_TIMEOUT_MS)
+    }
+
+    private fun handleServerState(state: ServerState, verifiedServerId: Long?, probeFailedServerId: Long?) {
         if (startedDirectlyInSettings) return
         val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
         if (currentFragment is SettingsFragment || currentFragment is Socks5ProxySettingsFragment) return
@@ -255,15 +379,27 @@ class MainActivity : AppCompatActivity() {
                 // System splash screen stays visible while loading the saved server.
             }
             is ServerState.Unset -> {
+                dismissStartupOverlayImmediate()
                 if (currentFragment !is ConnectFragment) {
                     supportFragmentManager.replaceFragment<ConnectFragment>()
                 }
             }
-            is ServerState.Available -> supportFragmentManager.showServerFragment(
-                server = state.server,
-                verifiedServerId = verifiedServerId,
-                currentFragment = currentFragment,
-            )
+            is ServerState.Available -> {
+                if (probeFailedServerId == state.server.id) {
+                    dismissStartupOverlayImmediate()
+                } else {
+                    updateStartupOverlayStatus(
+                        server = state.server,
+                        isConnected = verifiedServerId == state.server.id,
+                    )
+                    scheduleStartupOverlayTimeout()
+                }
+                supportFragmentManager.showServerFragment(
+                    server = state.server,
+                    probeFailedServerId = probeFailedServerId,
+                    currentFragment = currentFragment,
+                )
+            }
         }
     }
 
@@ -297,6 +433,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        startupSplashOverlay?.removeCallbacks(startupOverlayTimeoutRunnable)
+        startupSplashStatusContainer?.animate()?.cancel()
+        startupSplashOverlay = null
+        startupSplashStatusContainer = null
+        startupSplashStatusText = null
+        startupSplashServerText = null
         unbindService(serviceConnection)
         chromecast.destroy()
         super.onDestroy()
@@ -314,18 +456,22 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_STARTED_DIRECTLY_IN_SETTINGS = "started_directly_in_settings"
+        const val STATE_STARTUP_OVERLAY_DISMISSED = "startup_overlay_dismissed"
+        const val STARTUP_OVERLAY_TIMEOUT_MS = 20000L
+        const val STARTUP_OVERLAY_FADE_DURATION_MS = 150L
+        const val STARTUP_STATUS_FADE_DURATION_MS = 120L
     }
 }
 
 private fun FragmentManager.showServerFragment(
     server: ServerEntity,
-    verifiedServerId: Long?,
+    probeFailedServerId: Long?,
     currentFragment: Fragment?,
 ) {
     val args = Bundle().apply {
         putParcelable(Constants.FRAGMENT_WEB_VIEW_EXTRA_SERVER, server)
     }
-    if (verifiedServerId != server.id) {
+    if (probeFailedServerId == server.id) {
         if (currentFragment !is StartupProbeFragment || currentFragment.server != server) {
             replaceFragment<StartupProbeFragment>(args)
         }

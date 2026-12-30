@@ -254,6 +254,12 @@ class NativeInterface(private val context: Context) : KoinComponent {
     }
 
     @JavascriptInterface
+    fun notifyFirstScreenReady() {
+        Timber.d("Webapp reported first screen ready")
+        emitEvent(ActivityEvent.WebappFirstScreenReady)
+    }
+
+    @JavascriptInterface
     fun execCast(action: String, args: String) {
         emitEvent(ActivityEvent.CastMessage(action, JSONArray(args)))
     }

@@ -27,6 +27,7 @@ import androidx.webkit.WebViewAssetLoader.AssetsPathHandler
 import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import org.jellyfin.mobile.MainActivity
 import org.jellyfin.mobile.MainViewModel
 import okhttp3.OkHttpClient
 import org.jellyfin.mobile.R
@@ -56,7 +57,6 @@ import org.jellyfin.mobile.utils.applyDefault
 import org.jellyfin.mobile.utils.applyWindowInsetsAsMargins
 import org.jellyfin.mobile.utils.extensions.getParcelableCompat
 import org.jellyfin.mobile.utils.extensions.replaceFragment
-import org.jellyfin.mobile.utils.fadeIn
 import org.jellyfin.mobile.utils.getWebViewMajorVersion
 import org.jellyfin.mobile.utils.requestNoBatteryOptimizations
 import org.jellyfin.mobile.utils.runOnUiThread
@@ -155,9 +155,9 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
                 webView.removeCallbacks(timeoutRunnable)
                 webView.removeCallbacks(showLoadingContainerRunnable)
                 connected = true
+                mainViewModel.markServerVerified(server.id)
                 runOnUiThread {
                     webViewBinding.loadingContainer.isVisible = false
-                    webView.fadeIn()
                 }
                 requestNoBatteryOptimizations(webViewBinding.root)
             }
@@ -395,6 +395,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     }
 
     private fun showOutdatedWebViewDialog(webView: WebView) {
+        (activity as? MainActivity)?.dismissStartupOverlayImmediate()
         AlertDialog.Builder(requireContext()).apply {
             setTitle(R.string.dialog_web_view_outdated)
             setMessage(R.string.dialog_web_view_outdated_message)
@@ -442,6 +443,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     private fun onSelectServer(error: Boolean = false) = runOnUiThread {
         val activity = activity
+        (activity as? MainActivity)?.dismissStartupOverlayImmediate()
         if (activity != null && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             if (parentFragmentManager.findFragmentById(R.id.fragment_container) !== this) {
                 if (error) pendingConnectionError = true
