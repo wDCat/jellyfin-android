@@ -403,6 +403,9 @@
     <string name="video_resolution_failed">Failed to resolve %1$s after %2$d ms</string>
     <string name="video_resolve_error">Resolution failed</string>
     <string name="video_load_failed">Video loading failed</string>
+    <string name="playback_debug">Debug information</string>
+    <string name="playback_stage">Stage: %1$s</string>
+    <string name="playback_offset">GET · Start byte: %1$d</string>
     <string name="playback_dns">DNS lookup</string>
     <string name="playback_connect">TCP connection</string>
     <string name="playback_tls">TLS handshake</string>
@@ -411,6 +414,10 @@
     <string name="playback_response">HTTP response</string>
     <string name="playback_read">Reading media data</string>
     <string name="playback_redirect">HTTP redirect</string>
+    <string name="playback_mount">WebDAV mount and path validation</string>
+    <string name="playback_password">Reading WebDAV credentials</string>
+    <string name="playback_resolve">Resolving media source</string>
+    <string name="playback_position">Playback position: %1$d s</string>
     <string name="video_load_details">Playback position: %1$d s\nAutomatic retries: %2$d\n%3$s\n\nCheck your connection and the video source, then retry.</string>
     <string name="startup_probe_retry">Retry</string>
     <string name="startup_probe_enable_socks5_retry">Enable SOCKS5 and retry</string>

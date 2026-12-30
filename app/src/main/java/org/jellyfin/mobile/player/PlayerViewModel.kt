@@ -133,8 +133,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private val _error = MutableLiveData<String>()
     val error: LiveData<String> = _error
-    private val _webDavError = MutableLiveData<String?>()
-    val webDavError: LiveData<String?> = _webDavError
+    private val _webDavError = MutableLiveData<PlaybackFailure?>()
+    val webDavError: LiveData<PlaybackFailure?> = _webDavError
 
     fun retryWebDav() {
         val playback = (mediaSourceOrNull as? RemoteJellyfinMediaSource)?.webDav ?: return
@@ -817,7 +817,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             queueManager.tryRestartPlayback()
         } else {
             (mediaSourceOrNull as? RemoteJellyfinMediaSource)?.webDav?.let {
-                _webDavError.value = error.webDavMessage(getApplication(), it.name)
+                val position = (playerOrNull?.currentPosition ?: 0L) / 1000
+                val context = getApplication<Application>()
+                _webDavError.value = PlaybackFailure(
+                    error.webDavMessage(context, it.name),
+                    context.getString(R.string.playback_position, position) + "\n" + error.playbackDetails(context),
+                )
                 return
             }
             Timber.w(error, "Playback error, attempting fallback")

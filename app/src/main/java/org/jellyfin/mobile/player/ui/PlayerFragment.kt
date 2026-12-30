@@ -17,6 +17,7 @@ import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.ImageButton
 import androidx.annotation.RequiresApi
 import androidx.appcompat.widget.Toolbar
+import androidx.core.view.doOnDetach
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -34,6 +35,7 @@ import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.databinding.ExoPlayerControlViewBinding
 import org.jellyfin.mobile.databinding.FragmentPlayerBinding
+import org.jellyfin.mobile.player.snackbar
 import org.jellyfin.mobile.player.PlayerException
 import org.jellyfin.mobile.player.PlayerViewModel
 import org.jellyfin.mobile.player.interaction.PlayOptions
@@ -159,14 +161,10 @@ class PlayerFragment : Fragment(), BackPressInterceptor {
         super.onViewCreated(view, savedInstanceState)
 
         var webDavError: Snackbar? = null
+        view.doOnDetach { webDavError?.dismiss() }
         viewModel.webDavError.observe(viewLifecycleOwner) { message ->
             webDavError?.dismiss()
-            webDavError = message?.let {
-                Snackbar.make(playerView, it, Snackbar.LENGTH_INDEFINITE)
-                    .setTextMaxLines(4)
-                    .setAction(R.string.startup_probe_retry) { viewModel.retryWebDav() }
-                    .also { bar -> bar.show() }
-            }
+            webDavError = message?.snackbar(playerView, viewModel::retryWebDav)?.also { it.show() }
         }
 
         // Insets handling

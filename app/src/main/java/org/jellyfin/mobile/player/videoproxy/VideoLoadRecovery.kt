@@ -1,8 +1,6 @@
 package org.jellyfin.mobile.player.videoproxy
 
-import android.view.ContextThemeWrapper
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
@@ -14,6 +12,9 @@ import kotlinx.coroutines.launch
 import org.jellyfin.mobile.network.webdav.WebDavFailure
 import org.jellyfin.mobile.network.webdav.webDavMessage
 import org.jellyfin.mobile.R
+import org.jellyfin.mobile.player.PlaybackFailure
+import org.jellyfin.mobile.player.playbackDetails
+import org.jellyfin.mobile.player.snackbar
 
 /** One recovery budget per overlay and source. A brief READY transition may still be a broken stream. */
 @UnstableApi
@@ -99,36 +100,20 @@ internal class VideoLoadRecovery(
 
         val title = player.webDav?.let { error.webDavMessage(host.context, it.name) }
             ?: host.context.getString(R.string.video_load_failed)
-        stopped(player, title, diagnostics(causes, status, playback), retry)
+        stopped(player, title, error.playbackDetails(host.context), retry)
     }
-
-    private fun diagnostics(causes: List<Throwable>, status: Int?, playback: PlaybackException?): String =
-        buildList {
-            if (status != null) add("HTTP $status")
-            if (playback != null) add("${playback.errorCodeName} (${playback.errorCode})")
-            // Display diagnostic identifiers only. Exception messages may contain signed URLs.
-            val netError = causes.firstNotNullOfOrNull { Regex("net::ERR_[A-Z_0-9]+").find(it.message.orEmpty())?.value }
-            add(netError ?: causes.last().javaClass.simpleName)
-        }.joinToString("\n").replace("_", "_\u200B")
 
     fun resolutionFailed(player: VideoProxyPlayer, title: String, error: Throwable, retry: () -> Unit) {
         failedAt = player.getCurrentPosition()
-        stopped(player, title, diagnostics(listOf(error), (error as? OpenListResolver.Failure)?.status, null), retry)
+        stopped(player, title, error.playbackDetails(host.context, (error as? OpenListResolver.Failure)?.status), retry)
     }
 
     private fun stopped(player: VideoProxyPlayer, contextTitle: String, detail: String, retry: () -> Unit) {
         manualRetry = retry
         onStopped()
         dismissSnackbar()
-        val context = ContextThemeWrapper(host.context, R.style.AppTheme_Settings)
-        val message = contextTitle + "\n" +
-            context.getString(R.string.video_load_details, failedAt / 1000, attempts, detail)
-        snackbar = Snackbar.make(context, host, message, Snackbar.LENGTH_INDEFINITE)
-            .setBackgroundTint(ContextCompat.getColor(context, R.color.settings_surface_container_highest))
-            .setTextColor(ContextCompat.getColor(context, R.color.settings_on_surface))
-            .setActionTextColor(ContextCompat.getColor(context, R.color.settings_primary))
-            .setTextMaxLines(Int.MAX_VALUE)
-            .setAction(R.string.startup_probe_retry) { retryIfStopped() }
+        val details = host.context.getString(R.string.video_load_details, failedAt / 1000, attempts, detail)
+        snackbar = PlaybackFailure(contextTitle, details).snackbar(host, ::retryIfStopped)
             .addCallback(object : Snackbar.Callback() {
                 override fun onDismissed(bar: Snackbar, event: Int) {
                     // Dismissal is asynchronous. Ignore callbacks after a retry or source change.
