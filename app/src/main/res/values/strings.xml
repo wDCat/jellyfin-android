@@ -403,6 +403,14 @@
     <string name="video_resolution_failed">Failed to resolve %1$s after %2$d ms</string>
     <string name="video_resolve_error">Resolution failed</string>
     <string name="video_load_failed">Video loading failed</string>
+    <string name="playback_dns">DNS lookup</string>
+    <string name="playback_connect">TCP connection</string>
+    <string name="playback_tls">TLS handshake</string>
+    <string name="playback_send">Sending HTTP request</string>
+    <string name="playback_wait">Waiting for HTTP response headers</string>
+    <string name="playback_response">HTTP response</string>
+    <string name="playback_read">Reading media data</string>
+    <string name="playback_redirect">HTTP redirect</string>
     <string name="video_load_details">Playback position: %1$d s\nAutomatic retries: %2$d\n%3$s\n\nCheck your connection and the video source, then retry.</string>
     <string name="startup_probe_retry">Retry</string>
     <string name="startup_probe_enable_socks5_retry">Enable SOCKS5 and retry</string>

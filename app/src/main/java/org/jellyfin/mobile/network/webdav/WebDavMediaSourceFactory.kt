@@ -21,8 +21,6 @@ class WebDavMediaSourceFactory(
     private val extractors: ExtractorsFactory,
     private val client: WebDavClient,
 ) : MediaSource.Factory by normal {
-    private val direct = OkHttpDataSource.Factory(client.http)
-
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val config = mediaItem.localConfiguration
         val playback = config?.tag as? WebDavPlayback ?: return normal.createMediaSource(mediaItem)
@@ -44,6 +42,7 @@ class WebDavMediaSourceFactory(
     }
 
     private inner class Source(private val video: Uri, private val playback: WebDavPlayback) : DataSource {
+        private var trace: WebDavTrace? = null
         private var delegate: DataSource? = null
         private val listeners = mutableListOf<TransferListener>()
 
@@ -57,7 +56,10 @@ class WebDavMediaSourceFactory(
             // External subtitles still use Jellyfin's authentication and network policy.
             val (source, spec) = if (dataSpec.uri == video) {
                 val (target, mount) = playback.target()
-                val http = direct.createDataSource()
+                val listener = WebDavTrace(target, dataSpec.position)
+                trace = listener
+                val http = OkHttpDataSource.Factory(client.http.newBuilder().eventListener(listener).build())
+                    .createDataSource()
                 client.authorization(mount)?.let { http.setRequestProperty("Authorization", it) }
                 http to dataSpec.withUri(Uri.parse(target.toString())).withRequestHeaders(emptyMap())
             } else {
@@ -65,11 +67,13 @@ class WebDavMediaSourceFactory(
             }
             delegate = source
             listeners.forEach(source::addTransferListener)
-            return source.open(spec)
+            return trace?.capture { source.open(spec) } ?: source.open(spec)
         }
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-            checkNotNull(delegate).read(buffer, offset, length)
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val source = checkNotNull(delegate)
+            return trace?.capture { source.read(buffer, offset, length) } ?: source.read(buffer, offset, length)
+        }
 
         override fun getUri(): Uri? = delegate?.uri
         override fun getResponseHeaders() = delegate?.responseHeaders.orEmpty()
@@ -77,6 +81,7 @@ class WebDavMediaSourceFactory(
         override fun close() {
             val source = delegate
             delegate = null
+            trace = null
             source?.close()
         }
     }
