@@ -7,46 +7,62 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.Menu
+import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.annotation.RequiresApi
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isInvisible
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.dao.ServerDao
+import org.jellyfin.mobile.data.entity.ServerEntity
+import org.jellyfin.mobile.databinding.ActivityBookshelfBinding
 import org.jellyfin.mobile.databinding.ViewBookshelfConnectionErrorBinding
 import org.jellyfin.mobile.network.CustomHosts
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.Socks5ProxyConfig
+import org.jellyfin.mobile.network.StartupConnectionProbe
 import org.jellyfin.mobile.utils.AndroidVersion
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.applyDefault
+import org.jellyfin.mobile.utils.applyWindowInsetsAsMargins
 import org.jellyfin.mobile.utils.getWebViewMajorVersion
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.utils.toast
+import org.jellyfin.mobile.webapp.StartupWebResource
+import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.jellyfin.sdk.api.client.ApiClient
 import org.json.JSONObject
 import org.koin.android.ext.android.inject
@@ -59,35 +75,69 @@ class BookshelfActivity : AppCompatActivity() {
     private val customHosts: CustomHosts by inject()
     private val socks5Proxy: Socks5Proxy by inject()
     private val hostsProxy: HostsWebViewProxy by inject()
+    private val startupConnectionProbe: StartupConnectionProbe by inject()
+    private val webViewImageCache: WebViewImageCache by inject()
     private val apiClient: ApiClient by inject()
     private var loadedNetworkState: Pair<Map<String, InetAddress>, Socks5ProxyConfig?>? = null
 
+    private lateinit var binding: ActivityBookshelfBinding
     private lateinit var container: FrameLayout
     private var webView: WebView? = null
     private var connectionError: ViewBookshelfConnectionErrorBinding? = null
     private var serverLoad: Job? = null
     private var serverId: Long? = null
+    private var currentServer: ServerEntity? = null
     private var savedNavigation: Bundle? = null
     private var connectDialog: AlertDialog? = null
+    private var isLoadingInitialServer = true
+
+    @Volatile
+    private var startupOverlayDismissed = false
+    private val latestStartupResource = MutableStateFlow<StartupWebResource?>(null)
+    private var startupLoadingServerId: Long? = null
+    private var startupAdvancedMenu: PopupMenu? = null
+    private var startupElapsedBaseMs: Long = 0L
+    private var startupElapsedJob: Job? = null
+
     private val serverListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Constants.PREF_SERVER_ID) openSelectedServer()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { isLoadingInitialServer }
+        splashScreen.setOnExitAnimationListener { it.remove() }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        binding = ActivityBookshelfBinding.inflate(layoutInflater)
+        container = binding.bookshelfWebContainer
+        setContentView(binding.root)
+        initStartupOverlay(savedInstanceState)
+
         if (!isWebViewSupported()) {
+            isLoadingInitialServer = false
+            dismissStartupOverlayImmediate()
             toast(R.string.dialog_web_view_not_supported_message)
             finish()
             return
         }
-        container = FrameLayout(this)
-        container.setBackgroundColor(ContextCompat.getColor(this, R.color.bookshelf_surface))
-        setContentView(container)
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            webViewImageCache.warmUp()
+        }
+        hostsProxy.ensureApplied {}
+
+        lifecycleScope.launch {
+            latestStartupResource.collect { resource ->
+                if (!startupOverlayDismissed && resource != null && resource.serverId == startupLoadingServerId) {
+                    showStartupResource(resource)
+                }
+            }
+        }
+
         savedNavigation = savedInstanceState?.getBundle(NAVIGATION_STATE)
         onBackPressedDispatcher.addCallback(this) {
             val view = webView
@@ -106,15 +156,19 @@ class BookshelfActivity : AppCompatActivity() {
         super.onResume()
         val view = webView ?: return
         if (loadedNetworkState != null && loadedNetworkState != currentNetworkState()) {
-            hostsProxy.ensureApplied { success ->
-                if (webView !== view) return@ensureApplied
-                if (!success) {
-                    toast(networkProxyErrorRes())
-                    finish()
-                    return@ensureApplied
+            if (view.url == null) {
+                openSelectedServer(forceReload = true)
+            } else {
+                hostsProxy.ensureApplied { success ->
+                    if (webView !== view) return@ensureApplied
+                    if (!success) {
+                        toast(networkProxyErrorRes())
+                        finish()
+                        return@ensureApplied
+                    }
+                    loadedNetworkState = currentNetworkState()
+                    view.reload()
                 }
-                loadedNetworkState = currentNetworkState()
-                view.reload()
             }
         }
     }
@@ -128,13 +182,16 @@ class BookshelfActivity : AppCompatActivity() {
         R.string.custom_hosts_proxy_failed
     }
 
-    private fun openSelectedServer() {
+    private fun openSelectedServer(forceReload: Boolean = false) {
         val selected = preferences.currentServerId
-        if (selected != null && selected == serverId) return
+        if (!forceReload && selected != null && selected == serverId) return
         serverLoad?.cancel()
         serverId = selected
         releaseWebView()
         if (selected == null) {
+            isLoadingInitialServer = false
+            currentServer = null
+            dismissStartupOverlayImmediate()
             showConnectDialog()
             return
         }
@@ -142,16 +199,41 @@ class BookshelfActivity : AppCompatActivity() {
         serverLoad = lifecycleScope.launch {
             val server = withContext(Dispatchers.IO) { serverDao.getServer(selected) }
             if (selected != serverId || isFinishing) return@launch
+            isLoadingInitialServer = false
             if (server == null) {
                 serverId = null
+                currentServer = null
+                dismissStartupOverlayImmediate()
                 showConnectDialog()
                 return@launch
             }
+            currentServer = server
             val webRoot = "${server.hostname.trimEnd('/')}/web/"
+            val routeResult = if (socks5Proxy.automaticRouteEnabled) {
+                updateStartupOverlayStatus(server, isConnected = false, selectingRoute = true)
+                startupConnectionProbe.selectAutomaticRoute(server.hostname)
+            } else {
+                null
+            }
+            if (selected != serverId || isFinishing) return@launch
+            if (routeResult != null && routeResult != StartupConnectionProbe.Result.Success) {
+                val view = WebView(this@BookshelfActivity)
+                webView = view
+                container.addView(view)
+                val useNativeWebViewInsets = view.configureBookshelf(webRoot, server)
+                loadedNetworkState = currentNetworkState()
+                dismissStartupOverlayImmediate()
+                showConnectionError(view, useNativeWebViewInsets)
+                return@launch
+            }
+            updateStartupOverlayStatus(
+                server = server,
+                isConnected = routeResult == StartupConnectionProbe.Result.Success,
+            )
             val view = WebView(this@BookshelfActivity)
             webView = view
             container.addView(view)
-            view.configureBookshelf(webRoot)
+            view.configureBookshelf(webRoot, server)
             hostsProxy.ensureApplied { success ->
                 if (webView !== view) return@ensureApplied
                 if (!success) {
@@ -160,6 +242,7 @@ class BookshelfActivity : AppCompatActivity() {
                     return@ensureApplied
                 }
                 loadedNetworkState = currentNetworkState()
+                startupLoadingServerId = server.id
                 val history = savedNavigation?.takeIf { it.getLong(SERVER_ID) == selected }
                 savedNavigation = null
                 if (history == null || view.restoreState(history) == null) {
@@ -169,7 +252,7 @@ class BookshelfActivity : AppCompatActivity() {
         }
     }
 
-    private fun WebView.configureBookshelf(webRoot: String) {
+    private fun WebView.configureBookshelf(webRoot: String, server: ServerEntity): Boolean {
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
         setBackgroundColor(ContextCompat.getColor(context, R.color.bookshelf_surface))
@@ -203,6 +286,11 @@ class BookshelfActivity : AppCompatActivity() {
         webViewClient = object : WebViewClient() {
             private var pageLoadFailed = false
 
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                reportStartupWebRequest(server.id, request)
+                return webViewImageCache.intercept(request, server)
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (webView !== view) return
                 pageLoadFailed = false
@@ -212,6 +300,7 @@ class BookshelfActivity : AppCompatActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (webView !== view || !request.isForMainFrame) return
                 pageLoadFailed = true
+                dismissStartupOverlayImmediate()
                 showConnectionError(view, useNativeWebViewInsets)
             }
 
@@ -220,7 +309,14 @@ class BookshelfActivity : AppCompatActivity() {
                 removeConnectionError()
                 view.isInvisible = false
                 if (!atDocumentStart) {
-                    view.evaluateJavascript("if ($initializeDeviceId) location.reload()", null)
+                    val script = "(() => { if ($initializeDeviceId) { location.reload(); return true; } return false; })()"
+                    view.evaluateJavascript(script) { result ->
+                        if (webView === view && result != "true") {
+                            dismissStartupOverlay(animate = true)
+                        }
+                    }
+                } else {
+                    dismissStartupOverlay(animate = true)
                 }
             }
 
@@ -248,11 +344,176 @@ class BookshelfActivity : AppCompatActivity() {
                 return true
             }
         }
+        return useNativeWebViewInsets
+    }
+
+    private fun initStartupOverlay(savedInstanceState: Bundle?) {
+        startupElapsedBaseMs = savedInstanceState
+            ?.getLong(STATE_STARTUP_ELAPSED_BASE_MS, 0L)
+            ?.takeIf { it > 0L }
+            ?: SystemClock.elapsedRealtime()
+        binding.startupSplashFooter.applyWindowInsetsAsMargins()
+        binding.startupSplashAdvancedButton.setOnClickListener {
+            showStartupAdvancedMenu(it)
+        }
+        if (savedInstanceState?.getBoolean(STATE_STARTUP_OVERLAY_DISMISSED) == true) {
+            dismissStartupOverlayImmediate()
+        } else {
+            startStartupElapsedTimer()
+        }
+    }
+
+    private fun startStartupElapsedTimer() {
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
+        if (startupOverlayDismissed) return
+        startupElapsedJob = lifecycleScope.launch {
+            while (!startupOverlayDismissed) {
+                val elapsedSeconds =
+                    (SystemClock.elapsedRealtime() - startupElapsedBaseMs).coerceAtLeast(0L) / MILLIS_PER_SECOND
+                binding.startupSplashElapsedText.text = getString(R.string.startup_elapsed_time, elapsedSeconds)
+                delay(STARTUP_ELAPSED_UPDATE_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun showStartupAdvancedMenu(anchor: View) {
+        startupAdvancedMenu?.dismiss()
+        val popupMenu = PopupMenu(
+            ContextThemeWrapper(this, R.style.AppTheme_Settings),
+            anchor,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        )
+        popupMenu.menu.add(Menu.NONE, MENU_ID_ENTER_DIRECTLY, Menu.NONE, R.string.startup_enter_directly)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            val socks5TitleRes = when {
+                socks5Proxy.config != null -> R.string.startup_disable_socks5
+                socks5Proxy.savedConfig != null -> R.string.startup_enable_socks5
+                else -> R.string.startup_configure_socks5
+            }
+            popupMenu.menu.add(Menu.NONE, MENU_ID_TOGGLE_SOCKS5, Menu.NONE, socks5TitleRes)
+        }
+        popupMenu.menu.add(Menu.NONE, MENU_ID_OPEN_SETTINGS, Menu.NONE, R.string.shortcut_settings_short)
+        popupMenu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_ID_ENTER_DIRECTLY -> {
+                    dismissStartupOverlay(animate = true)
+                    true
+                }
+                MENU_ID_TOGGLE_SOCKS5 -> {
+                    toggleSocks5FromStartupOverlay()
+                    true
+                }
+                MENU_ID_OPEN_SETTINGS -> {
+                    openSettings()
+                    true
+                }
+                else -> false
+            }
+        }
+        popupMenu.setOnDismissListener {
+            if (startupAdvancedMenu === it) startupAdvancedMenu = null
+        }
+        startupAdvancedMenu = popupMenu
+        popupMenu.show()
+    }
+
+    private fun toggleSocks5FromStartupOverlay() {
+        when {
+            socks5Proxy.config != null -> preferences.setSocks5ProxyEnabled(false)
+            socks5Proxy.savedConfig != null -> {
+                if (!preferences.socks5ProxyEnabled) {
+                    preferences.setSocks5ProxyEnabled(true)
+                } else {
+                    socks5Proxy.restoreSavedRoute()
+                }
+            }
+            else -> {
+                openSettings()
+                return
+            }
+        }
+        startupElapsedBaseMs = SystemClock.elapsedRealtime()
+        startStartupElapsedTimer()
+        latestStartupResource.value = null
+        startupLoadingServerId = null
+        currentServer?.let { updateStartupOverlayStatus(it, isConnected = false) }
+        openSelectedServer(forceReload = true)
+    }
+
+    private fun updateStartupOverlayStatus(server: ServerEntity, isConnected: Boolean, selectingRoute: Boolean = false) {
+        if (startupOverlayDismissed) return
+        val statusContainer = binding.startupSplashStatusContainer
+        val statusRes = when {
+            isConnected -> R.string.startup_probe_connected
+            selectingRoute -> R.string.startup_probe_selecting_route
+            socks5Proxy.config != null -> R.string.startup_probe_connecting_via_proxy
+            else -> R.string.startup_probe_connecting
+        }
+        startupLoadingServerId = server.id.takeIf { isConnected }
+        val resource = latestStartupResource.value?.takeIf { it.serverId == startupLoadingServerId }
+        if (resource != null) {
+            showStartupResource(resource)
+        } else {
+            binding.startupSplashStatusText.setText(statusRes)
+            binding.startupSplashResourceText.isVisible = false
+        }
+        binding.startupSplashServerText.text = server.hostname
+        if (!statusContainer.isVisible) {
+            statusContainer.alpha = 0f
+            statusContainer.isVisible = true
+            statusContainer.animate()
+                .alpha(1f)
+                .setDuration(STARTUP_STATUS_FADE_DURATION_MS)
+                .start()
+        }
+    }
+
+    private fun reportStartupWebRequest(serverId: Long, request: WebResourceRequest) {
+        if (startupOverlayDismissed) return
+        if (currentServer?.id != serverId) return
+        StartupWebResource.fromRequest(serverId, request)?.let { latestStartupResource.value = it }
+    }
+
+    private fun showStartupResource(resource: StartupWebResource) {
+        binding.startupSplashStatusText.setText(resource.statusRes)
+        binding.startupSplashResourceText.apply {
+            text = resource.name
+            isVisible = resource.name != null
+        }
+    }
+
+    private fun dismissStartupOverlayImmediate() {
+        dismissStartupOverlay(animate = false)
+    }
+
+    private fun dismissStartupOverlay(animate: Boolean) {
+        if (startupOverlayDismissed) return
+        startupOverlayDismissed = true
+        startupAdvancedMenu?.dismiss()
+        startupAdvancedMenu = null
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
+        val overlay = binding.startupSplashOverlay
+        if (!overlay.isVisible) return
+        if (animate) {
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(STARTUP_OVERLAY_FADE_DURATION_MS)
+                .withEndAction {
+                    overlay.isVisible = false
+                }
+                .start()
+        } else {
+            overlay.animate().cancel()
+            overlay.alpha = 0f
+            overlay.isVisible = false
+        }
     }
 
     private fun showConnectionError(view: WebView, containerHandlesInsets: Boolean) {
         view.isInvisible = true
-        val binding = connectionError ?: ViewBookshelfConnectionErrorBinding.inflate(layoutInflater, container, false).also {
+        val errorBinding = connectionError ?: ViewBookshelfConnectionErrorBinding.inflate(layoutInflater, container, false).also {
             connectionError = it
             ViewCompat.setAccessibilityPaneTitle(it.root, getString(R.string.connection_error_unable_to_reach_sever))
             if (!containerHandlesInsets) {
@@ -264,12 +525,16 @@ class BookshelfActivity : AppCompatActivity() {
             }
             it.retry.setOnClickListener { button ->
                 button.isEnabled = false
-                view.reload()
+                if (view.url != null) {
+                    view.reload()
+                } else {
+                    openSelectedServer(forceReload = true)
+                }
             }
             container.addView(it.root)
             ViewCompat.requestApplyInsets(it.root)
         }
-        binding.retry.isEnabled = true
+        errorBinding.retry.isEnabled = true
     }
 
     private fun removeConnectionError() {
@@ -291,8 +556,17 @@ class BookshelfActivity : AppCompatActivity() {
         startActivity(Intent.makeMainActivity(ComponentName(this, MainActivity::class.java)))
     }
 
+    private fun openSettings() {
+        val intent = Intent.makeMainActivity(ComponentName(this, MainActivity::class.java)).apply {
+            action = Constants.ACTION_OPEN_SETTINGS
+        }
+        startActivity(intent)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_STARTUP_OVERLAY_DISMISSED, startupOverlayDismissed)
+        outState.putLong(STATE_STARTUP_ELAPSED_BASE_MS, startupElapsedBaseMs)
         val navigation = Bundle()
         if (webView?.saveState(navigation) != null) {
             navigation.putLong(SERVER_ID, requireNotNull(serverId))
@@ -310,6 +584,7 @@ class BookshelfActivity : AppCompatActivity() {
     private fun releaseWebView() {
         removeConnectionError()
         loadedNetworkState = null
+        startupLoadingServerId = null
         webView?.let {
             container.removeView(it)
             it.destroy()
@@ -318,6 +593,13 @@ class BookshelfActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        startupAdvancedMenu?.dismiss()
+        startupAdvancedMenu = null
+        startupElapsedJob?.cancel()
+        startupElapsedJob = null
+        if (::binding.isInitialized) {
+            binding.startupSplashStatusContainer.animate().cancel()
+        }
         connectDialog?.dismiss()
         releaseWebView()
         super.onDestroy()
@@ -326,5 +608,14 @@ class BookshelfActivity : AppCompatActivity() {
     private companion object {
         const val NAVIGATION_STATE = "bookshelfNavigation"
         const val SERVER_ID = "serverId"
+        const val STATE_STARTUP_OVERLAY_DISMISSED = "startup_overlay_dismissed"
+        const val STATE_STARTUP_ELAPSED_BASE_MS = "startup_elapsed_base_ms"
+        const val STARTUP_OVERLAY_FADE_DURATION_MS = 150L
+        const val STARTUP_STATUS_FADE_DURATION_MS = 120L
+        const val STARTUP_ELAPSED_UPDATE_INTERVAL_MS = 100L
+        const val MILLIS_PER_SECOND = 1000.0
+        const val MENU_ID_ENTER_DIRECTLY = 1
+        const val MENU_ID_TOGGLE_SOCKS5 = 2
+        const val MENU_ID_OPEN_SETTINGS = 3
     }
 }

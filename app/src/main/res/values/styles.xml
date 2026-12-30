@@ -16,6 +16,12 @@
         <item name="postSplashScreenTheme">@style/AppTheme</item>
     </style>
 
+    <style name="AppTheme.Bookshelf.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/bookshelf_surface</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_bookshelf_foreground</item>
+        <item name="postSplashScreenTheme">@style/AppTheme</item>
+    </style>
+
     <!-- Settings theme -->
     <style name="AppTheme.Settings" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/settings_primary</item>
