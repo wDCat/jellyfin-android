@@ -1219,6 +1219,7 @@
         }
 
         releaseNativePlayer() {
+            clearLoadStatus(this);
             if (bitrateChipVideoId === this.videoId) updateBitrateChip(null, null);
             this.settlePlayPromises(new DOMException('Playback source changed', 'AbortError'));
             this.stopObserving();
@@ -1833,73 +1834,107 @@
         subtree: true
     });
 
-    // Sample every silhouette at the same angles so CSS can smoothly morph them.
-    // The sequence follows the M3 loading indicator: soft burst, nine-sided cookie,
-    // pentagon, pill, sunny, four-sided cookie and oval.
-    function createLoadingShape(radius) {
-        const points = Array.from({ length: 120 }, (_, index) => {
-            const angle = index * 2 * Math.PI / 120;
-            const r = 42 * radius(angle);
-            return `${(50 + r * Math.sin(angle)).toFixed(2)}% ${(50 - r * Math.cos(angle)).toFixed(2)}%`;
+    // The web client rewrites stage and elapsed time on every tick. Keep its
+    // nodes intact so clearing the native stage immediately restores live progress.
+    const statusStyle = document.createElement('style');
+    statusStyle.textContent = `
+        .videoProxyStatusActive > .videoPlaybackLoading-stage,
+        .videoProxyStopped > .videoPlaybackLoading-metrics,
+        .videoProxyStopped > .md3LoadingIndicator,
+        .videoProxyStopped.videoPlaybackLoading-buttonProgress { display: none !important; }
+        .videoPlaybackLoadingOverlay > .videoProxyStatusActive {
+            top: 50%; bottom: auto; transform: translateY(-50%); padding: 1rem;
+            background: none;
+        }
+        .videoProxyStopped.videoPlaybackLoading-details::before { display: none !important; }
+        .videoProxyStopped.videoPlaybackLoading-floatingProgress {
+            background: var(--md-sys-color-error-container, #8c1d18);
+        }
+        .videoProxyStopped.videoPlaybackLoading-floatingProgress::before,
+        .videoProxyStatusError::before {
+            content: '';
+            display: block;
+            background: var(--md-sys-color-on-error-container, #f9dedc);
+            -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M11 7.5a1 1 0 0 1 2 0v5a1 1 0 0 1-2 0zM11 16.5a1 1 0 1 0 2 0 1 1 0 1 0-2 0'/%3E%3C/svg%3E") center / contain no-repeat;
+        }
+        .videoProxyStopped.videoPlaybackLoading-floatingProgress::before {
+            position: absolute;
+            inset: 17%;
+        }
+        .videoProxyStatusError::before {
+            width: 32px;
+            height: 32px;
+            margin: 0 auto 6px;
+            background: var(--md-sys-color-error, #ffb4ab);
+        }
+        .videoProxyStatusText { font-size: 1.125em; font-weight: 600; }
+        .videoProxyStatusFallback {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            z-index: 2147483647; pointer-events: none; width: max-content; max-width: 94%;
+            overflow-wrap: anywhere; text-align: center; color: white; text-shadow: 0 1px 4px black;
+        }
+    `;
+    document.documentElement.append(statusStyle);
+
+    function clearLoadStatus(state) {
+        state?.loadStatus?.forEach(({ label, details, spinner }) => {
+            label.remove();
+            details?.classList.remove('videoProxyStatusActive', 'videoProxyStopped');
+            spinner?.classList.remove('videoProxyStopped');
         });
-        return `polygon(${points.join(',')})`;
+        if (state) state.loadStatus = null;
     }
 
-    const pentagonRadius = angle => Math.cos(Math.PI / 5)
-        / Math.cos((Math.acos(Math.cos(5 * angle)) - Math.PI) / 5);
-    const bitrateLoadingShapes = [
-        angle => 0.82 + 0.18 * Math.cos(10 * angle),
-        angle => 0.9 + 0.1 * Math.cos(9 * angle),
-        // Average nearby samples to soften the pentagon's corners.
-        angle => (pentagonRadius(angle - 0.06) + 2 * pentagonRadius(angle) + pentagonRadius(angle + 0.06)) / 4,
-        angle => Math.pow(Math.pow(Math.abs(Math.cos(angle)), 3)
-            + Math.pow(Math.abs(Math.sin(angle)) / 0.64, 3), -1 / 3),
-        angle => 0.9 + 0.1 * Math.cos(8 * angle),
-        angle => 0.78 + 0.22 * Math.cos(4 * angle),
-        angle => 1 / Math.sqrt(Math.pow(Math.cos(angle - Math.PI / 4), 2)
-            + Math.pow(Math.sin(angle - Math.PI / 4) / 0.64, 2))
-    ].map(createLoadingShape);
-
-
-    function createBitrateLoadingIndicator() {
-        const indicator = document.createElement('span');
-        indicator.className = 'videoProxyBitrateLoadingIndicator';
-        indicator.setAttribute('aria-hidden', 'true');
-        indicator.style.cssText = `
-            display: block;
-            flex: 0 0 16px;
-            width: 16px;
-            height: 16px;
-            color: var(--md-sys-color-primary, currentColor);
-        `;
-        const shape = document.createElement('span');
-        shape.style.cssText = `
-            display: block;
-            width: 100%;
-            height: 100%;
-            border-radius: 50%;
-            background: currentColor;
-            clip-path: ${bitrateLoadingShapes[0]};
-        `;
-        indicator.appendChild(shape);
-        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && shape.animate) {
-            indicator.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], {
-                duration: 4680, iterations: Infinity
-            });
-            shape.animate([...bitrateLoadingShapes, bitrateLoadingShapes[0]].map(clipPath => ({ clipPath })), {
-                duration: 4550, easing: 'cubic-bezier(0.2, 0, 0, 1)', iterations: Infinity
-            });
-            shape.animate([0, 90, 180, 270, 360].map(angle => ({ transform: `rotate(${angle}deg)` })), {
-                duration: 2600, easing: 'cubic-bezier(0.2, 0, 0, 1)', iterations: Infinity
+    function updateLoadStatus(videoId, text, stopped = false) {
+        const state = proxiedVideos.get(videoId);
+        if (text == null || !state?.isProxied || !state.originalVideo.isConnected) {
+            clearLoadStatus(state);
+            return;
+        }
+        const container = state.originalVideo.closest('.videoPlayerContainer');
+        // Entry covers can coexist with the inline player during handoff.
+        const surfaces = Array.from(document.querySelectorAll('.videoPlaybackLoading-details')).filter(details => {
+            const owner = details.closest('.videoPlayerContainer');
+            return !owner || owner === container;
+        });
+        if (!surfaces.length) surfaces.push(null);
+        if (state.loadStatus?.length !== surfaces.length ||
+            surfaces.some((details, i) => state.loadStatus[i].details !== details)) {
+            clearLoadStatus(state);
+            state.loadStatus = surfaces.map(details => {
+                const label = document.createElement('span');
+                label.setAttribute('role', 'status');
+                label.className = 'videoProxyStatusText';
+                const spinner = details?.closest('.videoPlaybackLoading-floatingProgress')
+                    || (!details && document.querySelector('.videoPlaybackLoading-buttonProgress'));
+                if (details) {
+                    details.classList.add('videoProxyStatusActive');
+                    details.prepend(label);
+                } else {
+                    label.classList.add('videoProxyStatusFallback');
+                    // Button-style startup makes the player container transparent.
+                    if (spinner || document.body.classList.contains('videoPlaybackLoadingActive')) {
+                        label.style.position = 'fixed';
+                        document.body.append(label);
+                    } else {
+                        (container || state.originalVideo.parentElement).append(label);
+                    }
+                }
+                return { label, details, spinner };
             });
         }
-        return indicator;
+        for (const { label, details, spinner } of state.loadStatus) {
+            details?.classList.toggle('videoProxyStopped', stopped);
+            spinner?.classList.toggle('videoProxyStopped', stopped);
+            const floating = spinner?.classList.contains('videoPlaybackLoading-floatingProgress');
+            label.classList.toggle('videoProxyStatusError', stopped && !floating);
+            if (label.textContent !== text) label.textContent = text;
+        }
     }
 
-    // Render in the WebView to inherit MD3 tokens and live theme changes directly.
     let bitrateChip = null;
     let bitrateChipVideoId = null;
-    function updateBitrateChip(videoId, text, stopped = false) {
+    function updateBitrateChip(videoId, text) {
         const state = proxiedVideos.get(videoId);
         if (text == null || !state?.isProxied || !state.originalVideo.isConnected) {
             bitrateChip?.remove();
@@ -1914,13 +1949,12 @@
             bitrateChip.style.cssText = `
                 display: flex;
                 align-items: center;
-                gap: 6px;
+                gap: 5px;
                 position: fixed;
                 top: 48px;
                 right: 12px;
                 z-index: 2147483647;
                 box-sizing: border-box;
-                min-width: 112px;
                 max-width: calc(100vw - 24px);
                 padding: 6px 10px;
                 border: 0;
@@ -1939,24 +1973,17 @@
                 pointer-events: none;
                 user-select: none;
             `;
+            const gauge = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            gauge.setAttribute('viewBox', '0 0 24 24');
+            gauge.setAttribute('aria-hidden', 'true');
+            gauge.style.cssText = 'width: 16px; height: 16px; flex: none; fill: currentColor;';
+            const dial = document.createElementNS(gauge.namespaceURI, 'path');
+            dial.setAttribute('d', 'M4 19a10 10 0 1 1 16 0h-2.7a8 8 0 1 0-10.6 0z M10.6 13.6 18 9l-4.6 7.4a2 2 0 1 1-2.8-2.8z');
+            gauge.append(dial);
             const label = document.createElement('span');
             label.className = 'videoProxyBitrateText';
             label.style.cssText = 'min-width: 0; overflow: hidden; text-overflow: ellipsis;';
-            bitrateChip.append(label);
-        }
-        if (bitrateChip.dataset.stopped !== String(stopped)) {
-            bitrateChip.dataset.stopped = String(stopped);
-            bitrateChip.querySelector('.videoProxyBitrateLoadingIndicator, .videoProxyLoadError')?.remove();
-            if (stopped) {
-                const warning = document.createElement('span');
-                warning.className = 'videoProxyLoadError';
-                warning.setAttribute('aria-hidden', 'true');
-                warning.style.cssText = 'flex: 0 0 16px; text-align:center; font: bold 16px/16px sans-serif; color:var(--md-sys-color-error, #ffb4ab);';
-                warning.textContent = '\u26a0\ufe0e';
-                bitrateChip.prepend(warning);
-            } else {
-                bitrateChip.prepend(createBitrateLoadingIndicator());
-            }
+            bitrateChip.append(gauge, label);
         }
         bitrateChipVideoId = videoId;
         const label = bitrateChip.querySelector('.videoProxyBitrateText');
@@ -1970,6 +1997,7 @@
      */
     window.VideoProxyCallback = {
         onBitrateIndicator: updateBitrateChip,
+        onLoadStatus: updateLoadStatus,
         onDecodingModeChanged() {
             // A source rejected by the previous decoder may now play. Allow the
             // rebuilt player to update the HTML clock and future sources to retry.

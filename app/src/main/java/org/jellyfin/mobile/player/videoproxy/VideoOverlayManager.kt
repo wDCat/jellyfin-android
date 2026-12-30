@@ -349,7 +349,7 @@ class VideoOverlayManager(
         resolutionJobs.remove(videoId)?.cancel()
         fullscreenVideos.remove(videoId)
         players.remove(videoId)?.release()
-        if (bufferingVideos.remove(videoId)) refreshBitrateIndicator()
+        if (bufferingVideos.remove(videoId)) refreshLoadingIndicators()
         if (players.isEmpty()) {
             overlayDialog?.dismiss()
             overlayDialog = null
@@ -396,7 +396,7 @@ class VideoOverlayManager(
         player.beginResolution()
         val start = SystemClock.elapsedRealtime()
         loadStatuses[videoId] = LoadStatus(context.getString(R.string.video_resolving, url.host), start)
-        refreshBitrateIndicator()
+        refreshLoadingIndicators()
         resolutionJobs[videoId] = coroutineScope.launch {
             val target = try {
                 openList.resolve(url)
@@ -414,7 +414,10 @@ class VideoOverlayManager(
     }
 
     private fun clearLoadStatus(videoId: String) {
-        if (loadStatuses.remove(videoId) != null) refreshBitrateIndicator()
+        if (loadStatuses.remove(videoId) != null) {
+            callJavaScript("onLoadStatus", videoId, null)
+            refreshLoadingIndicators()
+        }
     }
 
     /**
@@ -445,7 +448,7 @@ class VideoOverlayManager(
         }
         player.beginResolution()
         loadStatuses[videoId] = LoadStatus(context.getString(R.string.video_resolving, "Jellyfin"), SystemClock.elapsedRealtime())
-        refreshBitrateIndicator()
+        refreshLoadingIndicators()
         val profile = deviceProfileBuilder.getExternalPlayerProfile()
         resolutionJobs[videoId] = coroutineScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -827,7 +830,7 @@ class VideoOverlayManager(
                 val status = loadStatuses[videoId]
                 val message = if (status?.since != null) R.string.video_resolve_error else R.string.video_load_failed
                 loadStatuses[videoId] = LoadStatus(context.getString(message))
-                refreshBitrateIndicator()
+                refreshLoadingIndicators()
             }
         }
 
@@ -889,22 +892,18 @@ class VideoOverlayManager(
     /** Update the web-rendered indicator so it inherits the web client's theme. */
     private fun updateBitrateIndicator(videoId: String, isBuffering: Boolean) {
         if (isBuffering) bufferingVideos.add(videoId) else bufferingVideos.remove(videoId)
-        refreshBitrateIndicator()
+        refreshLoadingIndicators()
     }
 
     private fun showLoadStatus(id: String, status: LoadStatus) {
         val elapsed = status.since?.let { (SystemClock.elapsedRealtime() - it) / 1000.0 }
         val text = if (elapsed == null) status.text else String.format(java.util.Locale.US, "%s · %.1f s", status.text, elapsed)
-        callJavaScript("onBitrateIndicator", id, text, elapsed == null)
+        callJavaScript("onLoadStatus", id, text, elapsed == null)
     }
 
-    private fun refreshBitrateIndicator() {
-        val active = loadStatuses.entries.firstOrNull { it.key in fullscreenVideos } ?: loadStatuses.entries.firstOrNull()
-        active?.let { (id, status) ->
-            showLoadStatus(id, status)
-            return
-        }
-        val videoId = bufferingVideos.firstOrNull { players.containsKey(it) }
+    private fun refreshLoadingIndicators() {
+        loadStatuses.forEach { (id, status) -> showLoadStatus(id, status) }
+        val videoId = bufferingVideos.firstOrNull { it in players.keys && it !in loadStatuses }
         val player = videoId?.let { players[it] }
         if (player == null) {
             callJavaScript("onBitrateIndicator", null, null)
@@ -944,7 +943,7 @@ class VideoOverlayManager(
                     // Refresh bitrate indicator while buffering to show recent download speed
                     if (bufferingVideos.isNotEmpty() || loadStatuses.values.any { it.since != null }) {
                         try {
-                            refreshBitrateIndicator()
+                            refreshLoadingIndicators()
                         } catch (e: Exception) {
                             Timber.e(e, "Error refreshing bitrate indicator")
                         }
@@ -960,6 +959,7 @@ class VideoOverlayManager(
      */
     fun release() {
         callJavaScript("onBitrateIndicator", null, null)
+        loadStatuses.keys.forEach { callJavaScript("onLoadStatus", it, null) }
         released = true
         pendingDestroy?.let { mainHandler.removeCallbacks(it) }
         pendingDestroy = null
