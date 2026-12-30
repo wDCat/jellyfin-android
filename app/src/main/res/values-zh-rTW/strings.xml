@@ -153,3 +153,5 @@
     <string name="bookshelf_connection_error_message">請檢查網路連線後再試一次。</string>
     <string name="bookshelf_connection_error_retry">重試</string>
 </resources>
+    <string name="pref_keep_image_cache_on_startup_title">忽略圖片快取</string>
+    <string name="pref_keep_image_cache_on_startup_summary">冷啟動清除快取時保留獨立的圖片快取。</string>

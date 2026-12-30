@@ -13,6 +13,7 @@ import org.jellyfin.mobile.network.AppProxySelector
 import org.jellyfin.mobile.utils.JellyTree
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.utils.toast
+import org.jellyfin.mobile.webapp.webViewImageCacheDirectory
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.fragment.koin.fragmentFactory
 import org.koin.core.context.GlobalContext
@@ -46,10 +47,14 @@ class JellyfinApplication : Application(), SingletonImageLoader.Factory {
 
         ProxySelector.setDefault(AppProxySelector(koin.get(), koin.get(), koin.get(), ProxySelector.getDefault()))
 
-        val clearCacheOnStartup = BuildConfig.DEBUG && koin.get<AppPreferences>().clearCacheOnStartup
+        val preferences = koin.get<AppPreferences>()
+        val clearCacheOnStartup = BuildConfig.DEBUG && preferences.clearCacheOnStartup
         if (clearCacheOnStartup) {
+            val imageCache = if (preferences.keepImageCacheOnStartup) webViewImageCacheDirectory(this) else null
             for (directory in externalCacheDirs + cacheDir) {
-                directory?.listFiles()?.forEach { it.deleteRecursively() }
+                directory?.listFiles()?.forEach { entry ->
+                    if (entry != imageCache) entry.deleteRecursively()
+                }
             }
         }
 

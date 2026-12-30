@@ -19,12 +19,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 
+internal fun webViewImageCacheDirectory(context: Context) = File(context.cacheDir, "webview_image_cache")
+
 class WebViewImageCache(
     context: Context,
     private val baseOkHttpClient: OkHttpClient,
     private val appPreferences: AppPreferences,
 ) {
-    private val cacheDir = File(context.cacheDir, CACHE_DIR_NAME)
+    private val cacheDir = webViewImageCacheDirectory(context)
     private val lock = Any()
     private var configuredMaxSizeMb = AppPreferences.WEBVIEW_IMAGE_CACHE_DISABLED_MB
     private var diskCache: Cache? = null
@@ -199,7 +201,6 @@ class WebViewImageCache(
     }
 
     private companion object {
-        const val CACHE_DIR_NAME = "webview_image_cache"
         const val BYTES_PER_MB = 1024L * 1024L
         const val DEFAULT_HTTP_PORT = 80
         const val DEFAULT_HTTPS_PORT = 443

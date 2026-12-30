@@ -58,6 +58,9 @@ class AppPreferences(context: Context) {
         get() = sharedPreferences.getBoolean(Constants.PREF_CLEAR_CACHE_ON_STARTUP, true)
 
     val nativeMaterialUi: Boolean
+    val keepImageCacheOnStartup: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_KEEP_IMAGE_CACHE_ON_STARTUP, false)
+
         get() = sharedPreferences.getBoolean(Constants.PREF_NATIVE_MATERIAL_UI, true)
 
     val customHostsEnabled: Boolean
