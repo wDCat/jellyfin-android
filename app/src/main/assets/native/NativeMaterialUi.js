@@ -294,6 +294,10 @@
         return { ready, finished, updateCallbackDone, skipTransition };
     }
 
+    const homeArtwork = ':root[data-theme="material3"] .homeSectionsContainer .cardScalable:has(> .cardImageContainer.lazy[data-src])';
+    const episodePreview = ':root[data-theme="material3"] :is(#itemDetailPage, .episodePreviewOverlay).episodePreview';
+    const episodeBlocks = `${episodePreview} :is(.previewAction, .previewSeasons,
+        .previewEpisode .listItemImage, .previewEpisodeTitle > span, .previewOverview > span)`;
     const css = document.createElement('style');
     css.textContent = `
         :root.layout-mobile[data-theme="material3"] {
@@ -341,11 +345,49 @@
         :root.layout-mobile body.detailSheetOpen:has(.nativeDetailContent) .appfooter.musicFooter {
             translate: none !important;
         }
-        /* The Material 3 episode grid overrides background-size to cover, which
-           freezes the shimmer gradient into a static bar on episode placeholders. */
-        :root[data-theme="material3"] :is(#itemDetailPage, .episodePreviewOverlay).episodePreview .previewEpisode .listItemImage {
-            background-image: none !important;
-            animation: none !important;
+        /* Let the compositor move the highlight while Home is busy loading.
+           Clip it inside the padder so card badges can still overflow. */
+        @keyframes androidPreviewShimmer {
+            /* Shift one 150%-wide tile across the 250%-wide layer. */
+            from { transform: translateX(-60%); }
+            to { transform: translateX(0); }
+        }
+        ${homeArtwork} {
+            background-image: none;
+            animation: none;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            ${homeArtwork} > .cardPadder {
+                border-radius: inherit;
+                --android-highlight: color-mix(in srgb, var(--md-sys-color-on-surface) 9%, transparent);
+            }
+            /* Repainting background-position stalls when the detail controller builds
+               the real grid. Keep the Web timeline delay across grid replacements. */
+            ${episodeBlocks} {
+                animation: none;
+                background-image: none;
+                --android-highlight: var(--preview-shimmer);
+                /* Align with the Web metadata sweep, starting half a cell to the left. */
+                --android-tile-offset: -50%;
+            }
+            ${episodePreview} .previewEpisode .previewOverview > span {
+                --android-highlight: var(--preview-muted-shimmer);
+            }
+            ${homeArtwork} > .cardPadder,
+            ${episodeBlocks} {
+                position: relative;
+                overflow: hidden;
+            }
+            ${homeArtwork} > .cardPadder::before,
+            ${episodeBlocks}::before {
+                content: "";
+                position: absolute;
+                inset: 0 -150% 0 0;
+                pointer-events: none;
+                background: linear-gradient(105deg, transparent 24%, var(--android-highlight) 50%, transparent 76%)
+                    var(--android-tile-offset, 0%) 0 / 60% 100% repeat-x;
+                animation: androidPreviewShimmer 1.6s linear var(--episode-shimmer-delay, 0ms) infinite;
+            }
         }
     `;
     document.head.appendChild(css);
@@ -663,6 +705,32 @@
             }
         });
     }
+
+    // A series redirect can rebuild the grid before its first frame is painted.
+    // CSS delays sample the time of creation, which can precede paint by several
+    // frames. Pin each replacement to the same document timeline instead.
+    document.addEventListener('viewbeforereveal', event => {
+        const page = event.target;
+        if (reduced.matches || !mobile() || !page.matches('#itemDetailPage.episodePreview') || !page.getAnimations) return;
+        let syncFrame;
+        const sync = () => {
+            syncFrame = 0;
+            if (!page.isConnected || page.classList.contains('hide')) return observer.disconnect();
+            // The final crossfade moves the rows to an overlay as the page loses
+            // its preview class. Align that last set once before disconnecting.
+            if (!page.classList.contains('episodePreview')) observer.disconnect();
+            for (const animation of page.getAnimations({ subtree: true })) {
+                if (animation.animationName === 'androidPreviewShimmer' || animation.animationName === 'episode-shimmer') {
+                    animation.startTime = -animation.effect.getTiming().delay;
+                }
+            }
+        };
+        const observer = new MutationObserver(() => {
+            if (!syncFrame) syncFrame = requestAnimationFrame(sync);
+        });
+        observer.observe(page, { attributes: true, attributeFilter: ['class', 'style'] });
+        syncFrame = requestAnimationFrame(sync);
+    }, true);
 
     // A Series redirect can bypass transition() via the router's peer fade.
     // An open sheet also suppresses router motion. Both still signal the DOM
