@@ -94,6 +94,7 @@ import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @Suppress("TooManyFunctions")
 class PlayerViewModel(application: Application) : AndroidViewModel(application), KoinComponent, Player.Listener {
@@ -149,6 +150,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     private var playSpeed = 1f
 
     private var progressUpdateJob: Job? = null
+    private var consecutivePeriodicReportFailures = 0
+    private var previousPlayWhenReady = false
     private var chapterMarkingUpdateJob: Job? = null
     private var skipMediaSegmentUpdateJob: Job? = null
     private var fallbackRetryJob: Job? = null
@@ -301,6 +304,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
      * Release the current ExoPlayer and stop/release the current MediaSession
      */
     private fun releasePlayer() {
+        stopProgressUpdates()
+        consecutivePeriodicReportFailures = 0
+        previousPlayWhenReady = false
         notificationHelper.dismissNotification()
         mediaSession?.isActive = false
         mediaSession?.release()
@@ -314,6 +320,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun load(jellyfinMediaSource: JellyfinMediaSource, exoMediaSource: MediaSource, playWhenReady: Boolean) {
         val player = playerOrNull ?: return
 
+        stopProgressUpdates()
+        consecutivePeriodicReportFailures = 0
         _webDavError.value = null
         player.setMediaSource(exoMediaSource)
         player.prepare()
@@ -337,17 +345,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     }
 
     private fun startProgressUpdates() {
-        if (mediaSourceOrNull != null && mediaSourceOrNull !is RemoteJellyfinMediaSource) return
+        if (progressUpdateJob != null || mediaSourceOrNull !is RemoteJellyfinMediaSource) return
         progressUpdateJob = viewModelScope.launch {
             while (true) {
-                delay(Constants.PLAYER_TIME_UPDATE_RATE)
-                playerOrNull?.reportPlaybackState()
+                delay(appPreferences.playbackReportIntervalSeconds.seconds)
+                if (appPreferences.periodicPlaybackReporting) {
+                    playerOrNull?.reportPlaybackState(periodic = true)
+                } else {
+                    consecutivePeriodicReportFailures = 0
+                }
             }
         }
     }
 
     private fun stopProgressUpdates() {
         progressUpdateJob?.cancel()
+        progressUpdateJob = null
     }
 
     private fun startChapterMarkingUpdates() {
@@ -447,7 +460,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
-    private suspend fun Player.reportPlaybackState() {
+    private suspend fun Player.reportPlaybackState(periodic: Boolean = false) {
         val mediaSource = mediaSourceOrNull as? RemoteJellyfinMediaSource ?: return
         val playbackPosition = currentPosition.milliseconds
         if (playbackState != Player.STATE_ENDED) {
@@ -475,8 +488,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                         ),
                     )
                 }
+                if (periodic) consecutivePeriodicReportFailures = 0
             } catch (e: ApiClientException) {
-                Timber.e(e, "Failed to report playback progress")
+                if (!periodic || ++consecutivePeriodicReportFailures == Constants.PERIODIC_PLAYBACK_REPORT_FAILURE_THRESHOLD) {
+                    Timber.e(e, "Failed to report playback progress")
+                }
             }
         }
     }
@@ -725,6 +741,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) {
         val player = playerOrNull ?: return
 
+        val playWhenReadyChanged = previousPlayWhenReady != playWhenReady
+        previousPlayWhenReady = playWhenReady
+
         // Notify fragment of current state
         _playerState.value = playbackState
 
@@ -766,7 +785,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         viewModelScope.launch {
             when (playbackState) {
                 Player.STATE_READY, Player.STATE_BUFFERING -> {
-                    player.reportPlaybackState()
+                    if (!playWhenReadyChanged || appPreferences.pauseResumePlaybackReporting) {
+                        player.reportPlaybackState()
+                    }
                 }
                 Player.STATE_ENDED -> {
                     reportPlaybackStop()

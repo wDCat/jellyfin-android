@@ -88,6 +88,13 @@ class NativeInterface(private val context: Context) : KoinComponent {
     fun getCodecCapabilities(): String = deviceProfileBuilder.getWebCodecCapabilitiesJson()
 
     @JavascriptInterface
+    fun getPlaybackReportingSettings(): String = buildJsonObject {
+        put("periodicEnabled", appPreferences.periodicPlaybackReporting)
+        put("intervalSeconds", appPreferences.playbackReportIntervalSeconds)
+        put("pauseResumeEnabled", appPreferences.pauseResumePlaybackReporting)
+    }.toString()
+
+    @JavascriptInterface
     fun getBatteryLevel(): Int {
         val level = context.getSystemService<BatteryManager>()?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         return level?.takeIf { it in 0..100 } ?: -1

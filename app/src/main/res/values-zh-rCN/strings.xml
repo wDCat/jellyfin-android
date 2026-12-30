@@ -16,6 +16,13 @@
     <string name="connection_error_cannot_connect">无法建立连接。 
 \n请检查主机名和你的网络连接。</string>
     <string name="pref_exoplayer_allow_background_audio">后台播放</string>
+    <string name="pref_category_playback_reporting">播放上报</string>
+    <string name="pref_periodic_playback_reporting">定期上报播放进度</string>
+    <string name="pref_periodic_playback_reporting_summary">按设定的周期向服务器上报播放位置</string>
+    <string name="pref_playback_report_interval">上报周期</string>
+    <string name="pref_playback_report_interval_unit">" 秒"</string>
+    <string name="pref_pause_resume_playback_reporting">暂停和恢复时上报</string>
+    <string name="pref_pause_resume_playback_reporting_summary">暂停或恢复播放时向服务器上报进度</string>
     <string name="pref_category_video_player">视频播放器</string>
     <string name="pref_music_notification_always_dismissible_title">随时关闭播放通知</string>
     <string name="pref_category_interface">界面</string>

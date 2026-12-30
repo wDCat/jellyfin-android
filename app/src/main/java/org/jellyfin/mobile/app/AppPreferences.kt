@@ -246,6 +246,18 @@ class AppPreferences(context: Context) {
         get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_ALLOW_SWIPE_GESTURES, true)
 
     val exoPlayerAllowPressSpeedUp: Boolean
+    val periodicPlaybackReporting: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_PERIODIC_PLAYBACK_REPORTING, true)
+
+    val playbackReportIntervalSeconds: Int
+        get() = sharedPreferences.getInt(
+            Constants.PREF_PLAYBACK_REPORT_INTERVAL,
+            Constants.DEFAULT_PLAYBACK_REPORT_INTERVAL_SECONDS,
+        ).coerceIn(Constants.PLAYBACK_REPORT_INTERVAL_SECONDS)
+
+    val pauseResumePlaybackReporting: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_PAUSE_RESUME_PLAYBACK_REPORTING, true)
+
         get() = sharedPreferences.getBoolean(Constants.PREF_EXOPLAYER_ALLOW_PRESS_SPEED_UP, true)
 
     val exoPlayerRememberBrightness: Boolean

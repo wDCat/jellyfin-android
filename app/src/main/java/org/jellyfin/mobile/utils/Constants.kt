@@ -51,6 +51,9 @@ object Constants {
     const val PREF_HIDE_VIDEO_MEDIA_CONTROLS = "pref_hide_video_media_controls"
     const val PREF_VIDEO_PLAYER_TYPE = "pref_video_player_type"
     const val PREF_EXOPLAYER_START_LANDSCAPE_VIDEO_IN_LANDSCAPE = "pref_exoplayer_start_landscape_video_in_landscape"
+    const val PREF_PERIODIC_PLAYBACK_REPORTING = "pref_periodic_playback_reporting"
+    const val PREF_PLAYBACK_REPORT_INTERVAL = "pref_playback_report_interval"
+    const val PREF_PAUSE_RESUME_PLAYBACK_REPORTING = "pref_pause_resume_playback_reporting"
     const val PREF_EXOPLAYER_ALLOW_SWIPE_GESTURES = "pref_exoplayer_allow_swipe_gestures"
     const val PREF_EXOPLAYER_ALLOW_PRESS_SPEED_UP = "pref_exoplayer_allow_press_speed_up"
     const val PREF_EXOPLAYER_REMEMBER_BRIGHTNESS = "pref_exoplayer_remember_brightness"
@@ -137,7 +140,9 @@ object Constants {
 
     // Video player constants
     const val LANGUAGE_UNDEFINED = "und"
-    const val PLAYER_TIME_UPDATE_RATE = 10000L
+    const val DEFAULT_PLAYBACK_REPORT_INTERVAL_SECONDS = 10
+    val PLAYBACK_REPORT_INTERVAL_SECONDS = 5..120
+    const val PERIODIC_PLAYBACK_REPORT_FAILURE_THRESHOLD = 2
     const val CHAPTER_MARKING_UPDATE_DELAY = 1000L
     const val SKIP_MEDIA_SEGMENT_UPDATE_DELAY = 1000L
     const val DEFAULT_CONTROLS_TIMEOUT_MS = 2500

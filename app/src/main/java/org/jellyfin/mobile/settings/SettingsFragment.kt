@@ -326,6 +326,28 @@ class SettingsFragment : Fragment() {
         addIntegratedPlayerSettings()
         addVideoProxySettings()
         addExternalPlayerSetting()
+
+        section(R.string.pref_category_playback_reporting)
+        toggle(
+            Constants.PREF_PERIODIC_PLAYBACK_REPORTING,
+            R.string.pref_periodic_playback_reporting,
+            summaryRes = R.string.pref_periodic_playback_reporting_summary,
+            default = true,
+        )
+        slider(
+            Constants.PREF_PLAYBACK_REPORT_INTERVAL,
+            R.string.pref_playback_report_interval,
+            range = Constants.PLAYBACK_REPORT_INTERVAL_SECONDS,
+            default = Constants.DEFAULT_PLAYBACK_REPORT_INTERVAL_SECONDS,
+            unit = getString(R.string.pref_playback_report_interval_unit),
+            visible = { appPreferences.periodicPlaybackReporting },
+        )
+        toggle(
+            Constants.PREF_PAUSE_RESUME_PLAYBACK_REPORTING,
+            R.string.pref_pause_resume_playback_reporting,
+            summaryRes = R.string.pref_pause_resume_playback_reporting_summary,
+            default = true,
+        )
     }
 
     private fun SettingsList.buildStorage() {

@@ -100,6 +100,13 @@
     <string name="pref_music_notification_always_dismissible_title">Dismissible player notification</string>
     <string name="pref_music_notification_always_dismissible_summary_off">The notification can only be dismissed when playback is paused</string>
     <string name="pref_music_notification_always_dismissible_summary_on">The notification can always be dismissed, even when playing media</string>
+    <string name="pref_category_playback_reporting">Playback reporting</string>
+    <string name="pref_periodic_playback_reporting">Periodic progress reports</string>
+    <string name="pref_periodic_playback_reporting_summary">Send playback position to the server at regular intervals</string>
+    <string name="pref_playback_report_interval">Reporting interval</string>
+    <string name="pref_playback_report_interval_unit">" s"</string>
+    <string name="pref_pause_resume_playback_reporting">Report pause and resume</string>
+    <string name="pref_pause_resume_playback_reporting_summary">Send a progress report when playback is paused or resumed</string>
     <string name="pref_category_video_player">Video player</string>
     <string name="pref_video_player_type_title">Video player type</string>
     <string name="pref_web_media_session_title">System media controls</string>
