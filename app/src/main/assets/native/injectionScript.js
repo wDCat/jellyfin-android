@@ -20,6 +20,27 @@
             font-family: var(--jf-font-family);
         }
 
+        /* Mobile artwork controls share a tinted surface without per-image backdrop blurs. */
+        :root.layout-mobile[data-theme="material3"] :is(.cardOverlayButton, .listItemImageButton, .md3-cover-play):active {
+            --android-artwork-button-alpha: 0.60;
+        }
+
+        /* Corner controls paint on a pseudo-element to keep the larger touch target transparent. */
+        :root.layout-mobile[data-theme="material3"] .md3-cover-play-corner::before,
+        :root.layout-mobile[data-theme="material3"] .md3-cover-play:not(.md3-cover-play-corner),
+        :root.layout-mobile[data-theme="material3"] #itemDetailPage #childrenContent .specialsContent .listItemImageButton,
+        :root.layout-mobile[data-theme="material3"] .cardOverlayButton:not(.md3-cover-play) > :is(.cardOverlayButtonIcon, .MuiSvgIcon-root) {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+            background-color: rgba(var(--md-sys-color-primary-container-rgb), var(--android-artwork-button-alpha, 0.46)) !important;
+            color: var(--md-sys-color-on-primary-container) !important;
+        }
+
+        :root.layout-mobile[data-theme="material3"] .cardOverlayButton:not(.md3-cover-play) > :is(.cardOverlayButtonIcon, .MuiSvgIcon-root) {
+            border-radius: 33%;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        }
+
         /* Always hide Web's built-in splash logo; the native startup overlay handles boot branding. */
         .splashLogo,
         #splashLogo {
