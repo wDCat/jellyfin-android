@@ -45,7 +45,7 @@ object Constants {
     const val PREF_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB = "pref_webview_image_cache_max_size_mb"
     const val PREF_END_PROCESS_ON_EXIT = "pref_end_process_on_exit"
     const val PREF_CLEAR_CACHE_ON_STARTUP = "pref_clear_cache_on_startup"
-    const val PREF_KEEP_IMAGE_CACHE_ON_STARTUP = "pref_keep_image_cache_on_startup"
+    const val PREF_CLEAR_ONLY_IMAGE_CACHE_ON_STARTUP = "pref_clear_only_image_cache_on_startup"
     const val PREF_DOWNLOAD_METHOD = "pref_download_method"
     const val PREF_MUSIC_NOTIFICATION_ALWAYS_DISMISSIBLE = "pref_music_notification_always_dismissible"
     const val PREF_WEB_MEDIA_SESSION = "pref_web_media_session"

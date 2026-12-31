@@ -13,7 +13,7 @@ import org.jellyfin.mobile.network.AppProxySelector
 import org.jellyfin.mobile.utils.JellyTree
 import org.jellyfin.mobile.utils.isWebViewSupported
 import org.jellyfin.mobile.utils.toast
-import org.jellyfin.mobile.webapp.webViewImageCacheDirectory
+import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.fragment.koin.fragmentFactory
 import org.koin.core.context.GlobalContext
@@ -23,7 +23,7 @@ import java.net.ProxySelector
 
 @Suppress("unused")
 class JellyfinApplication : Application(), SingletonImageLoader.Factory {
-    private var startupCacheToastPending = false
+    private var startupCacheToast: Int? = null
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         GlobalContext.get().get()
@@ -48,14 +48,16 @@ class JellyfinApplication : Application(), SingletonImageLoader.Factory {
         ProxySelector.setDefault(AppProxySelector(koin.get(), koin.get(), koin.get(), ProxySelector.getDefault()))
 
         val preferences = koin.get<AppPreferences>()
-        val clearCacheOnStartup = BuildConfig.DEBUG && preferences.clearCacheOnStartup
-        if (clearCacheOnStartup) {
-            val imageCache = if (preferences.keepImageCacheOnStartup) webViewImageCacheDirectory(this) else null
+        val clearImagesOnly = BuildConfig.DEBUG && preferences.clearOnlyImageCacheOnStartup
+        val clearCacheOnStartup = BuildConfig.DEBUG && !clearImagesOnly && preferences.clearCacheOnStartup
+        if (clearImagesOnly) {
+            koin.get<WebViewImageCache>().clear()
+            startupCacheToast = R.string.toast_webview_image_cache_cleared
+        } else if (clearCacheOnStartup) {
             for (directory in externalCacheDirs + cacheDir) {
-                directory?.listFiles()?.forEach { entry ->
-                    if (entry != imageCache) entry.deleteRecursively()
-                }
+                directory?.listFiles()?.forEach { it.deleteRecursively() }
             }
+            startupCacheToast = R.string.toast_startup_cache_cleared
         }
 
         if (BuildConfig.WEBVIEW_DEBUGGING_ENABLED && isWebViewSupported()) {
@@ -67,14 +69,11 @@ class JellyfinApplication : Application(), SingletonImageLoader.Factory {
             }
             WebView.setWebContentsDebuggingEnabled(true)
         }
-
-        startupCacheToastPending = clearCacheOnStartup
     }
 
     internal fun showStartupCacheToast() {
-        if (startupCacheToastPending) {
-            startupCacheToastPending = false
-            toast(R.string.toast_startup_cache_cleared)
-        }
+        val message = startupCacheToast ?: return
+        startupCacheToast = null
+        toast(message)
     }
 }

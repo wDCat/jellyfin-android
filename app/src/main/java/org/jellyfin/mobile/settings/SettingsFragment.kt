@@ -216,12 +216,13 @@ class SettingsFragment : Fragment() {
                 R.string.pref_clear_cache_on_startup_title,
                 summaryRes = R.string.pref_clear_cache_on_startup_summary,
                 default = true,
+                enabled = { !appPreferences.clearOnlyImageCacheOnStartup },
+                summaryDisabledRes = R.string.pref_clear_cache_on_startup_disabled,
             )
             toggle(
-                Constants.PREF_KEEP_IMAGE_CACHE_ON_STARTUP,
-                R.string.pref_keep_image_cache_on_startup_title,
-                summaryRes = R.string.pref_keep_image_cache_on_startup_summary,
-                enabled = { appPreferences.clearCacheOnStartup },
+                Constants.PREF_CLEAR_ONLY_IMAGE_CACHE_ON_STARTUP,
+                R.string.pref_clear_only_image_cache_on_startup_title,
+                summaryRes = R.string.pref_clear_only_image_cache_on_startup_summary,
             )
         }
     }

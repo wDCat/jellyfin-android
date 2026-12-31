@@ -58,8 +58,8 @@ class AppPreferences(context: Context) {
     val clearCacheOnStartup: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_CLEAR_CACHE_ON_STARTUP, true)
 
-    val keepImageCacheOnStartup: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_KEEP_IMAGE_CACHE_ON_STARTUP, false)
+    val clearOnlyImageCacheOnStartup: Boolean
+        get() = sharedPreferences.getBoolean(Constants.PREF_CLEAR_ONLY_IMAGE_CACHE_ON_STARTUP, false)
 
     val nativeMaterialUi: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_NATIVE_MATERIAL_UI, true)

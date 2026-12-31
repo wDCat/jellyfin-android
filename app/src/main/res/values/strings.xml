@@ -365,8 +365,9 @@
     <string name="pref_end_process_on_exit_summary">Stop the app process when pressing Back to exit.</string>
     <string name="pref_clear_cache_on_startup_title">Clear cache on cold start</string>
     <string name="pref_clear_cache_on_startup_summary">Clear app and WebView caches when the app process starts.</string>
-    <string name="pref_keep_image_cache_on_startup_title">Skip image cache</string>
-    <string name="pref_keep_image_cache_on_startup_summary">Keep the dedicated image cache when clearing caches on startup.</string>
+    <string name="pref_clear_cache_on_startup_disabled">Paused while only the image cache is cleared.</string>
+    <string name="pref_clear_only_image_cache_on_startup_title">Clear only the image cache on cold start</string>
+    <string name="pref_clear_only_image_cache_on_startup_summary">Clear the dedicated image cache on every cold start and keep all other caches.</string>
     <string name="toast_startup_cache_cleared">Cache cleared</string>
     <string name="pref_webview_image_cache_max_size_title">Image cache size limit</string>
     <string name="webview_image_cache_disabled">Disabled (WebView default)</string>

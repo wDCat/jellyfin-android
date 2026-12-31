@@ -352,8 +352,9 @@
     <string name="pref_end_process_on_exit_summary">按返回键退出应用时结束应用进程。</string>
     <string name="pref_clear_cache_on_startup_title">冷启动时清理缓存</string>
     <string name="pref_clear_cache_on_startup_summary">应用进程启动时清理应用和 WebView 缓存。</string>
-    <string name="pref_keep_image_cache_on_startup_title">忽略图片缓存</string>
-    <string name="pref_keep_image_cache_on_startup_summary">冷启动清理缓存时保留独立的图片缓存。</string>
+    <string name="pref_clear_cache_on_startup_disabled">已启用仅清理图片缓存，暂停全量清理。</string>
+    <string name="pref_clear_only_image_cache_on_startup_title">冷启动时只清理图片缓存</string>
+    <string name="pref_clear_only_image_cache_on_startup_summary">每次冷启动时清理独立的图片缓存，保留其他缓存。</string>
     <string name="toast_startup_cache_cleared">缓存已清理</string>
     <string name="pref_webview_image_cache_max_size_title">图片缓存上限</string>
     <string name="webview_image_cache_disabled">禁用（使用 WebView 默认）</string>
