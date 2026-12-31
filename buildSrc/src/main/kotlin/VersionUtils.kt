@@ -18,6 +18,26 @@ fun Project.getVersionName(fallback: String = "0.0.0-dev.1"): String {
 }
 
 /**
+ * Append the current Git revision and mark uncommitted changes in the working tree.
+ * Source archives without Git metadata keep the configured version name.
+ */
+fun Project.getGitVersionSuffix(): String {
+    val repository = rootProject.projectDir
+    if (!repository.resolve(".git").exists()) return ""
+
+    val revision = providers.exec {
+        workingDir(repository)
+        commandLine("git", "rev-parse", "HEAD")
+    }.standardOutput.asText.get().trim().take(7)
+    val status = providers.exec {
+        workingDir(repository)
+        commandLine("git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
+    }.standardOutput.asText.get()
+
+    return ".$revision" + if (status.isNotBlank()) "-dirty" else ""
+}
+
+/**
  * Get the version code for a given semantic version.
  * Does not validate the input and thus will throw an exception when parts are missing.
  *

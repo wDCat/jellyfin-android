@@ -7,6 +7,7 @@ on:
 
 env:
   JELLYFIN_VERSION: ${{ github.ref_name }}
+  BUILD_TOOLS_VERSION: "36.0.0"
 
 permissions:
   contents: read
@@ -27,11 +28,41 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
       - name: Assemble all APKs
         run: ./gradlew assemble --stacktrace --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8"
+      - name: Verify APK versions
+        shell: bash
+        run: |
+          shopt -s nullglob
+          revision=$(git rev-parse HEAD)
+          expected_version="${JELLYFIN_VERSION#v}.${revision:0:7}"
+          aapt="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt"
+
+          for flavor in libre proprietary; do
+            for build_type in debug release; do
+              directory="app/build/outputs/apk/$flavor/$build_type"
+              apks=("$directory"/*.apk)
+              if (( ${#apks[@]} != 1 )); then
+                echo "::error::Expected exactly one APK in $directory"
+                exit 1
+              fi
+
+              apk="${apks[0]}"
+              expected_name="jellyfin-android-v$expected_version-$flavor-$build_type"
+              if [[ "${apk##*/}" != "$expected_name.apk" && "${apk##*/}" != "$expected_name-unsigned.apk" ]]; then
+                echo "::error::Unexpected APK filename: $apk"
+                exit 1
+              fi
+
+              version_name=$("$aapt" dump badging "$apk" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")
+              if [[ "$version_name" != "$expected_version" ]]; then
+                echo "::error::Expected versionName $expected_version in $apk, found $version_name"
+                exit 1
+              fi
+              printf '%s: %s\n' "$apk" "$version_name"
+            done
+          done
       - name: Sign libre release APK
         id: sign-libre
         uses: r0adkll/sign-android-release@349ebdef58775b1e0d8099458af0816dc79b6407 # tag=v1
-        env:
-          BUILD_TOOLS_VERSION: "36.0.0"
         with:
           releaseDirectory: app/build/outputs/apk/libre/release
           signingKeyBase64: ${{ secrets.KEYSTORE }}
@@ -41,8 +72,6 @@ jobs:
       - name: Sign proprietary release APK
         id: sign-proprietary
         uses: r0adkll/sign-android-release@349ebdef58775b1e0d8099458af0816dc79b6407 # tag=v1
-        env:
-          BUILD_TOOLS_VERSION: "36.0.0"
         with:
           releaseDirectory: app/build/outputs/apk/proprietary/release
           signingKeyBase64: ${{ secrets.KEYSTORE }}

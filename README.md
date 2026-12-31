@@ -105,11 +105,14 @@ Fork release tags use `v<upstream-base-version>-dcat-<release-number>`, for exam
 Continue the existing release sequence for the same upstream base, including tags created before
 the `dcat` prefix was added. Start at 1 for a new upstream base.
 
-CI passes the tag as `JELLYFIN_VERSION`, so the APK filename and embedded `versionName`
-use the same version (without the leading `v` in `versionName`).
-Local builds use `jellyfin.version` in `gradle.properties`; update it when preparing a release.
-For `v2.7.3-dcat-19`, the embedded version is `2.7.3-dcat-19`, `versionCode` is `2070319`,
-and a debug APK is named `jellyfin-android-v2.7.3-dcat-19-libre-debug.apk`.
+CI sets the base version through `JELLYFIN_VERSION`. Local builds read it from
+`jellyfin.version` in `gradle.properties`. Update it when preparing a release.
+The APK filename and embedded `versionName` append a dot and the first seven characters
+of the Git commit ID. Staged, unstaged, or untracked changes add `-dirty`.
+`versionCode` is calculated from the base version.
+For tag `v2.7.3-dcat-19` at a clean commit starting with `abc1234`, the embedded version is
+`2.7.3-dcat-19.abc1234`, `versionCode` is `2070319`, and a debug APK is named
+`jellyfin-android-v2.7.3-dcat-19.abc1234-libre-debug.apk`.
 
 ### Deploy to device/emulator
 

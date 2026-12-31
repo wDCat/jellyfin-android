@@ -34,6 +34,9 @@ if (releaseWithDebugIdentity) {
     layout.buildDirectory.set(layout.projectDirectory.dir("build/releaseWithDebugIdentity"))
 }
 
+val baseVersionName = project.getVersionName()
+val apkVersionName = baseVersionName + project.getGitVersionSuffix()
+
 android {
     namespace = "org.jellyfin.mobile"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
@@ -47,8 +50,8 @@ android {
         applicationId = "org.jellyfin.mobile.custom"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionName = project.getVersionName()
-        versionCode = getVersionCode(versionName!!)
+        versionName = apkVersionName
+        versionCode = getVersionCode(baseVersionName)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -143,7 +146,7 @@ android {
     }
 }
 
-base.archivesName.set("jellyfin-android-v${project.getVersionName()}")
+base.archivesName.set("jellyfin-android-v$apkVersionName")
 
 dependencies {
     val proprietaryImplementation by configurations
