@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.LruCache
 import android.view.MotionEvent
@@ -515,9 +516,57 @@ class DetailSheetLayout(context: Context, attrs: AttributeSet) : FrameLayout(con
         canvas.restore()
     }
 
+    internal var lastTouchUp = 0L
+        private set
+    private var tapX = 0f
+    private var tapY = 0f
+    private var tapping = false
+    private var seriesTap: (() -> Unit)? = null
+
+    // The WebView can dispatch click well after ACTION_UP. Match its pointerdown
+    // measurement to this gesture without intercepting any events from WebView.
+    internal fun prepareSeriesTap(x: Float, y: Float, start: () -> Unit) {
+        if (!tapping || abs(x - tapX) > slop || abs(y - tapY) > slop) return
+        if (lastTouchUp == 0L) seriesTap = start
+        else if (SystemClock.uptimeMillis() - lastTouchUp < 150L) start()
+    }
+
+    internal fun cancelSeriesTap() {
+        tapping = false
+        seriesTap = null
+    }
+
+    private fun trackSeriesTap(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                seriesTap = null
+                lastTouchUp = 0L
+                tapping = backdrop == null && !musicOverDetail && !locked
+                tapX = event.x - web.x
+                tapY = event.y - web.y
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP) lastTouchUp = event.eventTime
+                if (!tapping) return
+                val dx = event.x - web.x - tapX
+                val dy = event.y - web.y - tapY
+                if (dx * dx + dy * dy > slop * slop ||
+                    event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
+                ) return cancelSeriesTap()
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val start = seriesTap
+                    seriesTap = null
+                    start?.invoke()
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancelSeriesTap()
+        }
+    }
+
     // Decide ownership once per gesture. Horizontal swipes and normal expanded
     // content scrolling stay with the WebView, including its nested controls.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        trackSeriesTap(event)
         if (music?.touch(event) == true) return true
         if (musicOverDetail) return super.dispatchTouchEvent(event)
         if (restoreAlpha > 0f && event.actionMasked == MotionEvent.ACTION_DOWN) reset()

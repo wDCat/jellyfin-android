@@ -97,6 +97,7 @@ internal class NativeMaterialUi private constructor(
                 "hide" -> controls.hideNavigation()
                 "sheet" -> controls.sheet(data)
                 "dismiss" -> controls.dismiss(id)
+                "prepareSeries" -> if (ValueAnimator.areAnimatorsEnabled() && web.isShown) motion.prepareSeries(data)
                 "start" -> if (ValueAnimator.areAnimatorsEnabled() && web.isShown) {
                     detail.cancelPreview()
                     data.optJSONObject("titlePreview")?.let { detail.rememberBackdrop(it.optString("sheetKey")) }
@@ -104,6 +105,7 @@ internal class NativeMaterialUi private constructor(
                 } else {
                     reply("skip", id, 0)
                 }
+                "forgetSeriesFrame" -> motion.forgetSeriesFrame()
                 "commit" -> motion.commit(data)
                 "cancel" -> motion.cancel(id)
                 "clear" -> clear()

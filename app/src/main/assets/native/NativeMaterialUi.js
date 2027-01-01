@@ -96,7 +96,10 @@
     function commitLibraryPreview(pending) {
         if (early !== pending) return;
         clearArtwork();
-        if (!send('commit', pending.id, { width: viewportWidth() })) releaseGrid();
+        const view = document.querySelector('.mainAnimatedPage:not(.hide,.view-preparing)');
+        const cached = !!view?.matches('[data-cached-library], [data-restored-view]') &&
+            !!view.querySelector('.card, .listItem');
+        if (!send('commit', pending.id, { width: viewportWidth(), cached })) releaseGrid();
     }
 
     // Android is already expanding the placeholder page. Retire it when the
@@ -165,44 +168,100 @@
         const x = Math.max(0, rect.x), y = Math.max(0, header, rect.y);
         const width = Math.min(viewportWidth(), rect.x + rect.width) - x;
         const height = Math.min(window.visualViewport.height, bottom, rect.y + rect.height) - y;
-        return { x, y, width, height, clipped: width < rect.width - 0.01 || height < rect.height - 0.01 };
+        // PixelCopy also includes floating Web controls. Never move a piece
+        // of the debug panel inside the poster on entry or return.
+        const panel = document.querySelector('.miniDebug')?.getBoundingClientRect();
+        const covered = panel && panel.left < x + width && panel.right > x && panel.top < y + height && panel.bottom > y;
+        return { x, y, width, height, clipped: !!covered || width < rect.width - 0.01 || height < rect.height - 0.01 };
     }
 
     function departingPoster(from) {
         return from && !visibleCard(from).clipped ? from : undefined;
     }
 
-    let cardOrigin;
-    function beginArtwork(from, returning, hint, originId) {
+    let cardOrigin, recentSeries;
+
+    // Reuse one return frame only on an immediate revisit to the same cached
+    // season. The Web cache remains authoritative for scope and invalidation.
+    function forgetSeriesFrame() {
+        recentSeries = undefined;
+        send('forgetSeriesFrame');
+    }
+    document.addEventListener('pageversionsinvalidated', forgetSeriesFrame);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) forgetSeriesFrame();
+    });
+
+    function seriesFrame(from, returning, originId, card, preparing) {
+        const previous = recentSeries;
+        if (!preparing) recentSeries = undefined;
+        if (!previous || !from || !previous.server || !previous.user || previous.user !== window.ApiClient?.getCurrentUserId?.() ||
+            previous.server !== window.ApiClient?.serverId?.() || document.querySelector('.dialogContainer')) return;
+        if (returning) {
+            const page = document.querySelector('#itemDetailPage:not(.hide)');
+            if (previous.id === originId && page?.dataset.cachedSeason === previous.season &&
+                page.dataset.renderingItemId === previous.season && !page.scrollTop && !window.scrollY) {
+                recentSeries = previous;
+                return { keepFrame: true };
+            }
+        } else if (card && previous.key === history.state?.key && previous.item === card.dataset.id &&
+            previous.server === card.dataset.serverid) {
+            return { frameId: previous.id };
+        }
+    }
+
+    function beginArtwork(from, returning, hint, originId, card, press) {
         if (!returning && early?.titlePreview?.card) return early.id;
-        let series = false, card;
+        let seriesPreview;
         if (!returning && !hint && from.height > from.width && window.visualViewport) {
-            card = document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)?.closest('.card');
-            if (card?.matches('.homePage .card[data-type="Series"]')) {
-                const { rtl, gutter, poster, top } = seriesLayout();
+            card ??= document.elementFromPoint(from.x + from.width / 2, from.y + from.height / 2)?.closest('.card');
+            // The router claims the capture started by this card's click.
+            if (early?.series && card === early.card) return early.id;
+            if (card?.matches('.card[data-type="Series"],.card[data-type="Season"]')) {
+                const layout = seriesLayout();
+                const { rtl, gutter, poster, top } = layout;
                 if (top + poster * 1.5 <= window.visualViewport.height) {
                     hint = { x: rtl ? viewportWidth() - gutter - poster : gutter, y: top, width: poster, height: poster * 1.5, radius: 12 };
-                    series = true;
+                    const title = card.querySelector('.cardText-first,.cardText:not(.secondary)')?.textContent?.trim();
+                    seriesPreview = { ...layout, title: title?.slice(0, 120) };
                 }
             }
         }
-        return startArtwork(returning ? departingPoster(from) : from, { returning, hint, originId, series, card });
+        if (press && !seriesPreview) return;
+        return startArtwork(returning ? departingPoster(from) : from, { returning, hint, originId, seriesPreview, card, press });
     }
 
-    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, series, titlePreview, card }) {
+    let preparedSeries;
+    function startArtwork(from, { returning = false, hint, originId, libraryHash, preview, seriesPreview, titlePreview, card, press }) {
         if (!canAnimate()) return;
-        cancelArtwork(early?.id);
-        const id = ++serial;
+        if (!press) cancelArtwork(early?.id);
         const navTop = !returning && bar?.element.getBoundingClientRect().top;
         const palette = theme();
-        if (!send('start', id, {
+        const series = !!seriesPreview;
+        const payload = {
             width: viewportWidth(), art: from, returning, hint, originId,
+            ...seriesFrame(from, returning, originId, series && card, press),
             navTop: navTop || undefined, remember: !returning && !libraryHash && !titlePreview, color: palette.surface,
             titlePreview: titlePreview && { ...titlePreview, ink: palette.text, sheetKey: detail?.sheetKey },
-            preview: preview && { ...preview, ink: palette.text }, series
-        })) return;
+            preview: preview && { ...preview, ink: palette.text }, series,
+            seriesPreview: seriesPreview && { ...seriesPreview, ink: palette.text }
+        };
+        if (press) {
+            const id = ++serial;
+            if (send('prepareSeries', id, { ...payload, touchX: press.clientX, touchY: press.clientY })) {
+                preparedSeries = { id, item: card.dataset.id, payload: JSON.stringify(payload) };
+            }
+            return;
+        }
+        // Only the matching click may adopt the provisional animation. Recheck
+        // the geometry, theme and replay token in case the page changed.
+        const prepared = preparedSeries;
+        preparedSeries = undefined;
+        const id = prepared && card && prepared.item === card.dataset.id && prepared.payload === JSON.stringify(payload)
+            ? prepared.id : ++serial;
+        if (!send('start', id, payload)) return;
         early = { id, libraryHash, series, titlePreview, card, sourceHash: location.hash, sourceKey: history.state?.key,
-            timer: setTimeout(() => cancelArtwork(id), titlePreview ? 3500 : libraryHash ? 1800 : 650) };
+            timer: setTimeout(() => cancelArtwork(id), titlePreview || series ? 3500 : libraryHash ? 1800 : 650) };
         return id;
     }
 
@@ -263,7 +322,18 @@
                 const visible = rect && visibleCard(rect);
                 missingTarget = !visible || visible.width <= 0 || visible.height <= 0 || card.dataset.id !== saved.item;
             }
-            if (!send('commit', id, { width: viewportWidth(), art: art?.to, missingTarget, reverse })) skipTransition();
+            const detailPage = document.querySelector('#itemDetailPage:not(.hide):is([data-cached-season],[data-restored-view])');
+            const cached = !returning && !reverse && !!detailPage?.querySelector(
+                '#childrenContent .listItem[data-type="Episode"]:not(.previewEpisode)'
+            );
+            if (cached && cardOrigin?.id === id && detailPage.dataset.cachedSeason) {
+                recentSeries = {
+                    id, item: cardOrigin.item, key: cardOrigin.key, season: detailPage.dataset.cachedSeason,
+                    user: window.ApiClient?.getCurrentUserId?.(),
+                    server: window.ApiClient?.serverId?.()
+                };
+            }
+            if (!send('commit', id, { width: viewportWidth(), art: art?.to, missingTarget, reverse, cached })) skipTransition();
             schedule();
         });
         const finished = Promise.all([ready, end]).then(() => undefined);
@@ -303,6 +373,14 @@
         :root.layout-mobile[data-theme="material3"] {
             --android-safe-area-top: env(safe-area-inset-top, 0px);
         }
+        /* A cached season skips .episodePreview. Give its real rows the same
+           spacing until the controller replaces the empty metadata paragraphs. */
+        :root.layout-mobile[data-theme="material3"] #itemDetailPage[data-card-detail-preview][data-cached-season] .detailSectionContent {
+            display: none;
+        }
+        :root.layout-mobile[data-theme="material3"] #itemDetailPage[data-card-detail-preview][data-cached-season] .detailSection {
+            padding-block-start: 1em;
+        }
         /* Leave the first five rows of the three-column grid at their real
            size. Estimate only distant rows while the preview is on screen. */
         @media (max-width: 699px) {
@@ -311,8 +389,9 @@
                 contain-intrinsic-block-size: auto 57vw;
             }
         }
-        :root.layout-mobile[data-theme="material3"] .homePage :is(
-            [data-home-section="smalllibrarytiles"] .card, .homeLibraryButton, .card[data-type="Series"]
+        :root.layout-mobile[data-theme="material3"] :is(
+            .homePage [data-home-section="smalllibrarytiles"] .card, .homePage .homeLibraryButton,
+            .card[data-type="Series"], .card[data-type="Season"]
         ) {
             touch-action: manipulation;
         }
@@ -747,9 +826,20 @@
     // data to JS. A non-navigation, another click or a late route expires the token.
     const detailKinds = ['Movie', 'Episode', 'MusicAlbum'];
     let pendingDetail;
-    document.addEventListener('click', event => {
+    // Measure on touch down, before the Web press feedback invalidates layout.
+    // Android waits for a single short tap. Only click can navigate.
+    window.addEventListener('pointerdown', event => {
+        preparedSeries = undefined;
+        if (!event.isTrusted || event.pointerType !== 'touch' || !event.isPrimary || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !connected || !enabled || early || detail || !(event.target instanceof Element)) return;
+        const card = event.target.closest('.card[data-type="Series"],.card[data-type="Season"]');
+        if (card) captureCard(card, event.target.closest('[data-action]')?.dataset, event);
+    }, { capture: true, passive: true });
+
+    // Run before the router's document listener measures clipping and warms the cache.
+    window.addEventListener('click', event => {
         pendingDetail = null;
-        if (early?.titlePreview) cancelArtwork(early.id);
+        if (early?.titlePreview || early?.series) cancelArtwork(early.id);
         if (!connected || !enabled || event.button !== 0 || event.ctrlKey || event.metaKey ||
             event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
         const actionLink = event.target.closest('[data-action]');
@@ -800,6 +890,10 @@
         }
         if (early?.libraryHash && event.target.closest('.materialBottomNavigation')) cancelArtwork(early.id);
         const card = event.target.closest('.card[data-type],.listItem[data-type]');
+        captureCard(card, link);
+    }, true);
+
+    function captureCard(card, link, press) {
         const kind = card?.dataset.type;
         // An episode card's series title links to a different item. Only
         // preview the card when the activated link actually opens that item.
@@ -807,7 +901,8 @@
         if ((!detailKinds.includes(kind) && !seriesCard) || link?.action !== 'link' ||
             (link.type && link.type !== kind) || (link.id && link.id !== card.dataset.id) ||
             !canAnimate() || document.querySelector('.dialogContainer')) return;
-        const rect = card.querySelector('.cardImageContainer,.listItemImage')?.getBoundingClientRect();
+        const image = card.querySelector('.cardImageContainer,.listItemImage');
+        const rect = image?.getBoundingClientRect();
         const visible = rect && visibleCard(rect);
         const series = kind === 'Episode' && card.closest('.itemDetailPage')?.querySelector('.nameContainer h1');
         const title = (series || card.querySelector('.cardText-first,.cardText:not(.secondary),.listItemBodyText:not(.secondary)'))
@@ -815,8 +910,12 @@
         if (seriesCard) {
             if (visible?.clipped && visible.width > 0 && visible.height > 0) {
                 startArtwork(undefined, {
-                    card, titlePreview: { ...seriesLayout(), bounds: visible, card: true, title: title?.slice(0, 120) }
+                    card, press, titlePreview: { ...seriesLayout(), bounds: visible, card: true, title: title?.slice(0, 120) }
                 });
+            } else if (rect?.height > rect?.width && !visible.clipped && card.matches('.card')) {
+                const { x, y, width, height } = rect;
+                const radius = parseFloat(getComputedStyle(image).borderTopLeftRadius) || 0;
+                beginArtwork({ x, y, width, height, radius }, false, undefined, undefined, card, press);
             }
             return;
         }
@@ -826,7 +925,7 @@
             kind, width: viewportWidth(), art, title: title?.slice(0, 120), theme: theme(),
             rtl: getComputedStyle(card).direction === 'rtl'
         })) pendingDetail = { kind, id, time: performance.now() };
-    }, true);
+    }
 
     // On forward navigation viewhide can precede the destination's first
     // render by a full metadata request. Keep the outgoing sheet at its native

@@ -6,7 +6,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import org.json.JSONObject
 
-/** Mobile series layout for a title link, which has no series artwork of its own. */
+/** Loading layout for the mobile series details page. */
 internal class SeriesPreview(data: JSONObject, viewportWidth: Float, scale: Float, private val surface: Int) {
     private val px = scale.coerceIn(0.5f, 8f)
     private val width = viewportWidth / px
@@ -30,7 +30,7 @@ internal class SeriesPreview(data: JSONObject, viewportWidth: Float, scale: Floa
     ).toString()
 
     // Dimensions are in CSS pixels, matching the mobile Web detail controller.
-    fun draw(canvas: Canvas) {
+    fun draw(canvas: Canvas, showPosterSlot: Boolean = true) {
         canvas.drawColor(surface)
         canvas.save()
         canvas.scale(px, px)
@@ -41,7 +41,7 @@ internal class SeriesPreview(data: JSONObject, viewportWidth: Float, scale: Floa
         paint.alpha = 26
         block(canvas, gutter, inset + 20, 40f, 40f, 20f)
         repeat(3) { block(canvas, width - gutter - 40 - it * 48, inset + 20, 40f, 40f, 20f) }
-        block(canvas, gutter, top, poster, poster * 1.5f)
+        if (showPosterSlot) block(canvas, gutter, top, poster, poster * 1.5f)
         if (title.isEmpty()) block(canvas, start, titleTop, details, 22f)
         block(canvas, start, titleTop + 39, details * 0.85f, 12f)
         block(canvas, start, titleTop + 61, 36f, 18f, 5f)
