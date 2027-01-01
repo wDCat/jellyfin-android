@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong
 private const val API = "Utilities/ImageSync/"
 private const val RESERVE = 64L * 1024 * 1024
 private const val CHANNEL = "image-sync"
+private const val DOWNLOAD_PARALLELISM = 12
 private const val REPORT_INTERVAL_MS = 750L
 private const val ETA_SAMPLE_MS = 3_000L
 internal const val SYNC_DONE = "done"
@@ -146,28 +148,8 @@ class ImageSyncWorker(context: Context, params: WorkerParameters) :
         report(R.string.art_cleaning, 0, 0, true)
         store.prune(mode != SyncMode.DELTA)
         val total = store.count(verify)
-        val done = AtomicInteger()
-        var after = 0L
         report(R.string.art_downloading, 0, total, true)
-        while (true) {
-            guard()
-            val batch = store.next(after, verify)
-            if (batch.isEmpty()) break
-            after = batch.last().row
-            val position = AtomicInteger()
-            coroutineScope {
-                repeat(4) {
-                    launch {
-                        while (true) {
-                            val job = batch.getOrNull(position.getAndIncrement()) ?: break
-                            currentCoroutineContext().ensureActive()
-                            if (!verify || !store.intact(job.key)) download(job)
-                            report(R.string.art_downloading, done.incrementAndGet(), total)
-                        }
-                    }
-                }
-            }
-        }
+        downloadQueue(verify, total)
         guard()
         if (failures.get() > 0) {
             // A deleted image or a changed tag can make an old queue impossible to finish.
@@ -177,6 +159,33 @@ class ImageSyncWorker(context: Context, params: WorkerParameters) :
         }
         store.finish()
         return Result.success(workDataOf("message" to label(R.string.art_done, total, total)))
+    }
+
+    private suspend fun downloadQueue(verify: Boolean, total: Int) = coroutineScope {
+        val jobs = Channel<Transfer>(capacity = DOWNLOAD_PARALLELISM)
+        val done = AtomicInteger()
+        repeat(DOWNLOAD_PARALLELISM) {
+            launch {
+                for (job in jobs) {
+                    currentCoroutineContext().ensureActive()
+                    if (!verify || !store.intact(job.key)) download(job)
+                    report(R.string.art_downloading, done.incrementAndGet(), total)
+                }
+            }
+        }
+
+        try {
+            var after = 0L
+            while (true) {
+                guard()
+                val batch = store.next(after, verify)
+                if (batch.isEmpty()) break
+                for (job in batch) jobs.send(job)
+                after = batch.last().row
+            }
+        } finally {
+            jobs.close()
+        }
     }
 
     private suspend fun inventory(requests: ArtworkRequests) {
