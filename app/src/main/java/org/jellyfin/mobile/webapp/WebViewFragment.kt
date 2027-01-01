@@ -27,8 +27,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.webkit.WebViewAssetLoader.AssetsPathHandler
 import androidx.webkit.WebViewCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.mobile.MainActivity
 import org.jellyfin.mobile.MainViewModel
 import okhttp3.OkHttpClient
@@ -42,7 +44,10 @@ import org.jellyfin.mobile.bridge.NativePlayer
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.databinding.FragmentWebviewBinding
 import org.jellyfin.mobile.network.CustomHosts
+import org.jellyfin.mobile.imagesync.ImageStores
+import org.jellyfin.mobile.imagesync.hex
 import org.jellyfin.mobile.imagesync.readArtworkProfile
+import org.jellyfin.mobile.imagesync.registerArtworkProfile
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.Socks5ProxyConfig
@@ -65,6 +70,8 @@ import org.jellyfin.mobile.utils.requestNoBatteryOptimizations
 import org.jellyfin.mobile.utils.runOnUiThread
 import org.jellyfin.mobile.webapp.nativeui.NativeMaterialUi
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.util.AuthorizationHeaderBuilder
+import org.json.JSONObject
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.core.qualifier.named
@@ -79,6 +86,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private val webViewImageCache: WebViewImageCache by inject()
     private val startupApiPrefetcher: StartupApiPrefetcher by inject()
     private val httpClient: OkHttpClient by inject()
+    private val imageStores: ImageStores by inject()
+    private var reportedArtworkProfile: Pair<String, String>? = null
     private val mediaSourceFactory: MediaSource.Factory by inject()
     private var loadedNetworkState: WebViewNetworkState? = null
     private val mainViewModel: MainViewModel by activityViewModel()
@@ -360,8 +369,9 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         addJavascriptInterface(mediaSegments, "MediaSegments")
         addJavascriptInterface(videoProxyBridge, "VideoProxyBridge")
 
-        pageCache = PageCacheBridge(this, jellyfinWebViewClient, webViewImageCache, viewLifecycleOwner.lifecycleScope)
-            .also { it.install(server.hostname) }
+        pageCache = PageCacheBridge(
+            this, jellyfinWebViewClient, webViewImageCache, viewLifecycleOwner.lifecycleScope, ::reportArtworkProfile,
+        ).also { it.install(server.hostname) }
         nativeUi = NativeMaterialUi.install(
             requireActivity(), this, webViewBinding!!.nativeUiOverlay, server.hostname, appPreferences.nativeMaterialUi,
         ) { videoOverlayManager?.visiblePlaybackSurface() }
@@ -392,6 +402,28 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             return
         }
         web.readArtworkProfile(user, socks5Proxy.config != null && appPreferences.socks5ProxyAutoDataSaver, result)
+    }
+
+    private fun reportArtworkProfile(user: String) {
+        artworkProfile(user) { profile ->
+            if (profile == null || jellyfinWebViewClient.artworkUser != user || webViewBinding == null) return@artworkProfile
+            if (reportedArtworkProfile == (user to profile)) return@artworkProfile
+            viewLifecycleOwner.lifecycleScope.launch {
+                val account = withContext(Dispatchers.IO) { imageStores.account() } ?: return@launch
+                if (account.server.id != server.id || account.hex != user || jellyfinWebViewClient.artworkUser != user) {
+                    return@launch
+                }
+                reportedArtworkProfile = user to profile
+                val authorization = AuthorizationHeaderBuilder.buildHeader(
+                    clientName = apiClient.clientInfo.name,
+                    clientVersion = apiClient.clientInfo.version,
+                    deviceId = apiClient.deviceInfo.id,
+                    deviceName = apiClient.deviceInfo.name,
+                    accessToken = account.user.accessToken,
+                )
+                httpClient.registerArtworkProfile(server.hostname, authorization, JSONObject(profile))
+            }
+        }
     }
 
     internal fun reloadForNetworkChange() {

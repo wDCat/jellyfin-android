@@ -132,12 +132,14 @@ class ImageSyncWorker(context: Context, params: WorkerParameters) :
         val status = json("Status")
         if (status.optInt("Protocol") != 1) throw Stop(R.string.art_plugin)
         if (!status.getBoolean("Enabled")) throw Stop(R.string.art_disabled)
+        val profile = JSONObject(inputData.getString("profile")!!)
+        if (status.optBoolean("AcceptsProfiles")) http.registerArtworkProfile(account.server.hostname, auth, profile)
         store.removePartialFiles()
         val resume = (inputData.getBoolean("resume", false) || runAttemptCount > 0) &&
             store.meta("pending") == mode.name && store.meta("nextVersion")?.toLong() == status.getLong("Version")
         if (!resume || store.meta("nextVersion") == null) {
             store.begin(mode.name)
-            inventory(ArtworkRequests(JSONObject(inputData.getString("profile")!!)))
+            inventory(ArtworkRequests(profile))
         }
         guard()
         val verify = mode == SyncMode.REPAIR

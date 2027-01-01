@@ -22,6 +22,7 @@ internal class PageCacheBridge(
     private val client: JellyfinWebViewClient,
     private val images: WebViewImageCache,
     private val scope: CoroutineScope,
+    private val onArtworkUser: (String) -> Unit,
 ) {
     private var page: JavaScriptReplyProxy? = null
     private var serial = 0
@@ -62,7 +63,12 @@ internal class PageCacheBridge(
         }
         if (sender !== page) return
         when (type) {
-            "scope" -> client.artworkUser = data.optString("user").takeIf { USER.matches(it) }.orEmpty()
+            "scope" -> {
+                val user = data.optString("user").takeIf { USER.matches(it) }.orEmpty()
+                val changed = client.artworkUser != user
+                client.artworkUser = user
+                if (changed && user.isNotEmpty()) onArtworkUser(user)
+            }
             "result" -> pending.remove(id)?.complete(data.optLong("bytes", -1).takeIf { it >= 0 })
             "stats", "clearNative", "clearNativeAll" -> scope.launch {
                 val result = withContext(Dispatchers.IO) {
