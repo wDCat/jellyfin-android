@@ -173,12 +173,6 @@ class StartupApiPrefetcher(
         )
         enqueue(
             session,
-            "$KEY_USER_VIEWS?userid=$userIdHex",
-            "$baseUrl/UserViews?userId=$userIdHex",
-            authHeader,
-        )
-        enqueue(
-            session,
             "$KEY_DISPLAY_PREFS?client=dcat-recently-added&userid=$userIdHex",
             "$baseUrl/DisplayPreferences/usersettings?userId=$userIdHex&client=dcat-recently-added",
             authHeader,
@@ -318,7 +312,6 @@ class StartupApiPrefetcher(
         const val KEY_BRANDING_CONFIG = "/branding/configuration"
         const val KEY_SYSTEM_INFO = "/system/info"
         const val KEY_DISPLAY_PREFS = "/displaypreferences/usersettings"
-        const val KEY_USER_VIEWS = "/userviews"
 
         const val PATH_USERS_PREFIX = "/users/"
         const val PATH_DISPLAY_PREFS_PREFIX = "/displaypreferences"
@@ -392,7 +385,6 @@ class StartupApiPrefetcher(
                     }
                 }
                 relativePath == KEY_DISPLAY_PREFS -> canonicalDisplayPrefsKey(url, paramNames)
-                relativePath == KEY_USER_VIEWS -> canonicalUserViewsKey(url, paramNames)
                 else -> null
             }
         }
@@ -404,13 +396,6 @@ class StartupApiPrefetcher(
             val userId = url.getQueryParameter(userIdParam)?.replace("-", "")?.lowercase(Locale.ROOT) ?: return null
             val client = url.getQueryParameter(clientParam)?.lowercase(Locale.ROOT) ?: return null
             return "$KEY_DISPLAY_PREFS?client=$client&userid=$userId"
-        }
-
-        private fun canonicalUserViewsKey(url: Uri, paramNames: Set<String>): String? {
-            val userIdParam = paramNames.firstOrNull { it.equals("userId", ignoreCase = true) } ?: return null
-            if (paramNames.size != 1) return null
-            val userId = url.getQueryParameter(userIdParam)?.replace("-", "")?.lowercase(Locale.ROOT) ?: return null
-            return "$KEY_USER_VIEWS?userid=$userId"
         }
 
         private fun isTokenCompatible(request: WebResourceRequest, url: Uri, expectedToken: String?): Boolean {

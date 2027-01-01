@@ -290,10 +290,10 @@
     <string name="pref_network_summary">Custom hosts, SOCKS5 proxy and WebDAV mounts</string>
     <string name="pref_video_summary">Player type, decoding and media controls</string>
     <string name="pref_downloads_and_cache">Downloads and cache</string>
-    <string name="pref_storage_summary">Download network, save location and image cache</string>
+    <string name="pref_storage_summary">Download network, save location and browsing caches</string>
     <string name="pref_hosts_section">Host resolution</string>
     <string name="pref_proxy_section">Proxy connection</string>
-    <string name="pref_image_cache">Image cache</string>
+    <string name="pref_image_cache">Browsing caches</string>
     <string name="image_cache_clear_confirmation">Clear all cached images? Images will be downloaded again when you view them.</string>
     <string name="image_cache_clear_action">Clear</string>
     <string name="pref_category_network">Network</string>
@@ -367,7 +367,7 @@
     <string name="pref_clear_cache_on_startup_summary">Clear app and WebView caches when the app process starts.</string>
     <string name="pref_clear_cache_on_startup_disabled">Paused while only the image cache is cleared.</string>
     <string name="pref_clear_only_image_cache_on_startup_title">Clear only the image cache on cold start</string>
-    <string name="pref_clear_only_image_cache_on_startup_summary">Clear the dedicated image cache on every cold start and keep all other caches.</string>
+    <string name="pref_clear_only_image_cache_on_startup_summary">Clear cached artwork on every cold start and keep all other caches.</string>
     <string name="toast_startup_cache_cleared">Cache cleared</string>
     <string name="pref_webview_image_cache_max_size_title">Image cache size limit</string>
     <string name="webview_image_cache_disabled">Disabled (WebView default)</string>
@@ -469,4 +469,10 @@
     <string name="webdav_timeout">WebDAV request timed out.</string>
     <string name="webdav_request_error">Could not read from WebDAV.</string>
     <string name="webdav_failed">WebDAV · %1$s · %2$s</string>
+    <string name="clear_page_cache">Clear page data</string>
+    <string name="clear_page_cache_confirm">Clear saved pages for all accounts on this site? Images, sign-in and settings will be kept.</string>
+    <string name="clear_browsing_cache">Clear all browsing caches</string>
+    <string name="clear_browsing_cache_confirm">Clear page data for this site, the app image cache and WebView HTTP cache? Sign-in and settings will be kept.</string>
+    <string name="browsing_cache_cleared">Cache cleared</string>
+    <string name="clear_cache_failed">Unable to confirm cache cleanup. Open Jellyfin Web and try again.</string>
 </resources>

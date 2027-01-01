@@ -42,6 +42,7 @@ import org.jellyfin.mobile.bridge.NativePlayer
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.databinding.FragmentWebviewBinding
 import org.jellyfin.mobile.network.CustomHosts
+import org.jellyfin.mobile.imagesync.readArtworkProfile
 import org.jellyfin.mobile.network.HostsWebViewProxy
 import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.Socks5ProxyConfig
@@ -93,6 +94,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     private lateinit var externalPlayer: ExternalPlayer
     private val mediaSegments: MediaSegments by inject()
     private var videoOverlayManager: VideoOverlayManager? = null
+    internal var pageCache: PageCacheBridge? = null
+        private set
     private var nativeUi: NativeMaterialUi? = null
     private var compositorRecovery: WebViewCompositorRecovery? = null
     private var pendingRenderProcessRecoveryUrl: String? = null
@@ -101,6 +104,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     // Settings overlays this fragment, so closing it does not necessarily call onResume.
     private val nativeUiPreference = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Constants.PREF_WEBVIEW_IMAGE_CACHE_MAX_SIZE_MB) pageCache?.updatePolicy()
         if (key == Constants.PREF_NATIVE_MATERIAL_UI) nativeUi?.setEnabled(appPreferences.nativeMaterialUi)
     }
     private val backStackListener = FragmentManager.OnBackStackChangedListener {
@@ -156,6 +160,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                pageCache?.reset()
                 nativeUi?.reset()
             }
 
@@ -284,6 +289,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         appPreferences.unregisterListener(nativeUiPreference)
         compositorRecovery?.cancel()
         compositorRecovery = null
+        pageCache?.release()
+        pageCache = null
         nativeUi?.release()
         nativeUi = null
         super.onDestroyView()
@@ -353,6 +360,8 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         addJavascriptInterface(mediaSegments, "MediaSegments")
         addJavascriptInterface(videoProxyBridge, "VideoProxyBridge")
 
+        pageCache = PageCacheBridge(this, jellyfinWebViewClient, webViewImageCache, viewLifecycleOwner.lifecycleScope)
+            .also { it.install(server.hostname) }
         nativeUi = NativeMaterialUi.install(
             requireActivity(), this, webViewBinding!!.nativeUiOverlay, server.hostname, appPreferences.nativeMaterialUi,
         ) { videoOverlayManager?.visiblePlaybackSurface() }
@@ -373,6 +382,16 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             autoImageDataSaver = socks5Config != null && appPreferences.socks5ProxyAutoDataSaver,
             autoPreferStrm = socks5Config != null && appPreferences.socks5ProxyAutoPreferStrm,
         )
+    }
+
+    internal fun artworkProfile(user: String, result: (String?) -> Unit) {
+        val web = webViewBinding?.webView
+        val current = jellyfinWebViewClient.artworkUser
+        if (web == null || (current != null && current != user)) {
+            result(null)
+            return
+        }
+        web.readArtworkProfile(user, socks5Proxy.config != null && appPreferences.socks5ProxyAutoDataSaver, result)
     }
 
     internal fun reloadForNetworkChange() {

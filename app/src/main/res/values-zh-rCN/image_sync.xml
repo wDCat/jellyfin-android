@@ -1,0 +1,34 @@
+<resources>
+    <string name="art_title">图片资源同步</string>
+    <string name="art_status">同步状态</string>
+    <string name="art_start">开始全量同步</string>
+    <string name="art_delta">增量同步</string>
+    <string name="art_repair">校验并修复</string>
+    <string name="art_repair_hint">核对全部媒体图片，清理失效资源并补下载缺失或损坏的图片。</string>
+    <string name="art_clear">清空已同步图片</string>
+    <string name="art_clear_confirm">清空当前账号在本机的同步图片和进度？下次需要重新全量同步。</string>
+    <string name="art_pause">暂停同步</string>
+    <string name="art_resume">继续同步</string>
+    <string name="art_cancel">取消本次同步并保留已下载图片</string>
+    <string name="art_paused">已暂停</string>
+    <string name="art_done">同步完成</string>
+    <string name="art_last">上次同步 · %1$s</string>
+    <string name="art_usage">%1$d 张图片 · %2$s</string>
+    <string name="art_hint">手动保存当前账号的媒体图片，照片沿用普通缓存。需要服务器安装 SaltedDCat Utilities。</string>
+    <string name="art_metered">当前为计费网络，同步媒体图片可能消耗大量流量。本次继续同步？</string>
+    <string name="art_metered_pause">已切换至计费网络，点击继续同步确认流量使用。</string>
+    <string name="art_scanning">正在获取图片清单</string>
+    <string name="art_cleaning">正在清理失效资源</string>
+    <string name="art_downloading">正在同步图片</string>
+    <string name="art_progress">%1$s · 已传输 %2$s · 失败 %3$d</string>
+    <string name="art_plugin">请在服务器安装或升级 SaltedDCat Utilities。</string>
+    <string name="art_disabled">请在 SaltedDCat Utilities 中开启图片资源同步。</string>
+    <string name="art_repair_needed">媒体库权限或同步记录已变更，请执行校验并修复。</string>
+    <string name="art_account">请先登录并打开媒体库。</string>
+    <string name="art_offline">网络不可用，请联网后重试。</string>
+    <string name="art_failed">同步未完成，请重试。</string>
+    <string name="art_space">存储空间不足，请释放空间后继续。</string>
+    <string name="art_eta">预计完成时间 · %1$s</string>
+    <string name="art_notification_eta">预计 %1$s 完成 · %2$s</string>
+    <string name="art_estimating">正在估算完成时间…</string>
+</resources>

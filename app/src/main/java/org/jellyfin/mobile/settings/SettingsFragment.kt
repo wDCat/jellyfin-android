@@ -1,7 +1,10 @@
 package org.jellyfin.mobile.settings
 
+import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -18,6 +21,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -40,6 +44,7 @@ import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.app.StorageManager
 import org.jellyfin.mobile.databinding.FragmentSettingsBinding
 import org.jellyfin.mobile.downloads.DownloadMethod
+import org.jellyfin.mobile.imagesync.ImageStores
 import org.jellyfin.mobile.network.HostsParser
 import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.webdav.WebDavMountStore
@@ -54,6 +59,7 @@ import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.extensions.addFragment
 import org.jellyfin.mobile.utils.isPackageInstalled
 import org.jellyfin.mobile.utils.toast
+import org.jellyfin.mobile.webapp.WebViewFragment
 import org.jellyfin.mobile.webapp.WebViewImageCache
 import org.jellyfin.mobile.webapp.WebappFunctionChannel
 import org.koin.android.ext.android.inject
@@ -77,10 +83,15 @@ class SettingsFragment : Fragment() {
     private val socks5Proxy: Socks5Proxy by inject()
     private val webDavStore: WebDavMountStore by inject()
     private val storageManager: StorageManager by inject()
+    private val imageStores: ImageStores by inject()
     private val webViewImageCache: WebViewImageCache by inject()
     private val webappFunctionChannel: WebappFunctionChannel by inject()
     private var settingsList: SettingsList? = null
     private var storageLocationName: CharSequence? = null
+    private val pageCache get() = parentFragmentManager.fragments.filterIsInstance<WebViewFragment>()
+        .firstOrNull { it.isAdded && it.pageCache?.ready == true }?.pageCache
+    private var pageCacheSizeBytes: Long? = null
+    private var clearingCache = false
     private var imageCacheSizeBytes: Long? = null
     private val socks5PreferenceKeys = setOf(
         Constants.PREF_SOCKS5_PROXY_ENABLED,
@@ -93,6 +104,27 @@ class SettingsFragment : Fragment() {
     private val socks5PreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in socks5PreferenceKeys) {
             settingsList?.refresh()
+        }
+    }
+
+    private var pendingImageSync: (() -> Unit)? = null
+    private val imageSyncNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            val start = pendingImageSync
+            pendingImageSync = null
+            start?.invoke()
+        }
+
+    private fun withImageSyncNotificationPermission(start: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (pendingImageSync != null) return
+            pendingImageSync = start
+            imageSyncNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            start()
         }
     }
 
@@ -157,10 +189,15 @@ class SettingsFragment : Fragment() {
         if (page == Page.STORAGE) {
             refreshStorageLocation()
             refreshImageCacheSize()
+            viewLifecycleOwner.lifecycleScope.launch {
+                pageCacheSizeBytes = pageCache?.request("usage")
+                settingsList?.refresh()
+            }
         }
     }
 
     override fun onDestroyView() {
+        pendingImageSync = null
         if (page == Page.NETWORK) appPreferences.unregisterListener(socks5PreferenceListener)
         settingsList?.dismissDialogs()
         settingsList = null
@@ -370,6 +407,9 @@ class SettingsFragment : Fragment() {
 
         section(R.string.pref_image_cache)
         addImageCacheSettings()
+        ImageSyncSettings(
+            this@SettingsFragment, this, imageStores, ::withImageSyncNotificationPermission,
+        ).bind()
     }
 
     @Suppress("MagicNumber")
@@ -404,23 +444,59 @@ class SettingsFragment : Fragment() {
                     )
                 } ?: getText(R.string.pref_webview_image_cache_clear_summary_calculating)
             },
-            visible = { appPreferences.webViewImageCacheMaxSizeMb > 0 || (imageCacheSizeBytes ?: 0L) > 0L },
+            enabled = { !clearingCache },
+            visible = { pageCache != null || webViewImageCache.enabled || (imageCacheSizeBytes ?: 0L) > 0L },
             onClick = {
                 showDialog(
                     newDialog(R.string.pref_webview_image_cache_clear_title)
                         .setMessage(R.string.image_cache_clear_confirmation)
                         .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(R.string.image_cache_clear_action) { _, _ -> clearImageCache() },
+                        .setPositiveButton(R.string.image_cache_clear_action) { _, _ -> clearCache("clearImages") },
+                )
+            },
+        )
+        addCacheAction(R.string.clear_page_cache, R.string.clear_page_cache_confirm, "clearPages")
+        addCacheAction(R.string.clear_browsing_cache, R.string.clear_browsing_cache_confirm, "clearAll")
+    }
+
+    private fun SettingsList.addCacheAction(@StringRes title: Int, @StringRes message: Int, actionName: String) {
+        action(
+            title,
+            summary = {
+                if (actionName == "clearPages") pageCacheSizeBytes?.let {
+                    getString(R.string.pref_webview_image_cache_clear_summary, Formatter.formatShortFileSize(requireContext(), it))
+                } else null
+            },
+            enabled = { !clearingCache && pageCache != null },
+            onClick = {
+                showDialog(
+                    newDialog(title).setMessage(message)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.image_cache_clear_action) { _, _ -> clearCache(actionName) },
                 )
             },
         )
     }
 
-    private fun clearImageCache() {
+    private fun clearCache(action: String) {
         viewLifecycleOwner.lifecycleScope.launch {
-            withContext(Dispatchers.IO) { webViewImageCache.clear() }
+            clearingCache = true
+            settingsList?.refresh()
+            val bridge = pageCache
+            val bytes = bridge?.request(action)
+            val nativeOnly = bridge == null && action == "clearImages"
+            if (nativeOnly) withContext(Dispatchers.IO) { webViewImageCache.clear() }
+            pageCacheSizeBytes = bytes ?: pageCacheSizeBytes
+            clearingCache = false
             refreshImageCacheSize()
-            context?.toast(R.string.toast_webview_image_cache_cleared)
+            settingsList?.refresh()
+            context?.toast(
+                when {
+                    !nativeOnly && bytes == null -> R.string.clear_cache_failed
+                    action == "clearImages" -> R.string.toast_webview_image_cache_cleared
+                    else -> R.string.browsing_cache_cleared
+                },
+            )
         }
     }
 

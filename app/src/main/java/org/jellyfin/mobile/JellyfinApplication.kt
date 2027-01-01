@@ -23,6 +23,10 @@ import java.net.ProxySelector
 
 @Suppress("unused")
 class JellyfinApplication : Application(), SingletonImageLoader.Factory {
+    var cacheResetId: String? = null
+        private set
+    var resetImagesOnly = false
+        private set
     private var startupCacheToast: Int? = null
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -50,7 +54,9 @@ class JellyfinApplication : Application(), SingletonImageLoader.Factory {
         val preferences = koin.get<AppPreferences>()
         val clearImagesOnly = BuildConfig.DEBUG && preferences.clearOnlyImageCacheOnStartup
         val clearCacheOnStartup = BuildConfig.DEBUG && !clearImagesOnly && preferences.clearCacheOnStartup
+        if (clearImagesOnly || clearCacheOnStartup) cacheResetId = java.util.UUID.randomUUID().toString()
         if (clearImagesOnly) {
+            resetImagesOnly = true
             koin.get<WebViewImageCache>().clear()
             startupCacheToast = R.string.toast_webview_image_cache_cleared
         } else if (clearCacheOnStartup) {

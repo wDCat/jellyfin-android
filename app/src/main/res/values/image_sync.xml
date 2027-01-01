@@ -1,0 +1,34 @@
+<resources>
+    <string name="art_title">Image sync</string>
+    <string name="art_status">Sync status</string>
+    <string name="art_start">Start full sync</string>
+    <string name="art_delta">Sync changes</string>
+    <string name="art_repair">Check and repair</string>
+    <string name="art_repair_hint">Compare the entire library, remove obsolete images and download missing or damaged files.</string>
+    <string name="art_clear">Clear synced images</string>
+    <string name="art_clear_confirm">Remove synced images and sync progress for this account on this device? The next sync will be a full sync.</string>
+    <string name="art_pause">Pause</string>
+    <string name="art_resume">Resume sync</string>
+    <string name="art_cancel">Cancel sync and keep downloaded images</string>
+    <string name="art_paused">Paused</string>
+    <string name="art_done">Sync complete</string>
+    <string name="art_last">Last sync · %1$s</string>
+    <string name="art_usage">%1$d images · %2$s</string>
+    <string name="art_hint">Manually save media artwork for this account. Photos use the regular cache. Requires SaltedDCat Utilities.</string>
+    <string name="art_metered">This network is metered. Syncing media images can use a large amount of data. Continue this time?</string>
+    <string name="art_metered_pause">Switched to a metered network. Resume to confirm data use.</string>
+    <string name="art_scanning">Reading image list</string>
+    <string name="art_cleaning">Removing obsolete images</string>
+    <string name="art_downloading">Syncing images</string>
+    <string name="art_progress">%1$s · %2$s transferred · %3$d failed</string>
+    <string name="art_plugin">Install or update SaltedDCat Utilities on the server.</string>
+    <string name="art_disabled">Enable image sync in SaltedDCat Utilities.</string>
+    <string name="art_repair_needed">The library or sync history changed. Run Check and repair.</string>
+    <string name="art_account">Open the library and sign in before syncing.</string>
+    <string name="art_offline">Network unavailable. Reconnect to continue.</string>
+    <string name="art_failed">Sync incomplete. Retry to keep downloading.</string>
+    <string name="art_space">Low storage. Free up space and resume.</string>
+    <string name="art_eta">Estimated finish · %1$s</string>
+    <string name="art_notification_eta">Finish around %1$s · %2$s</string>
+    <string name="art_estimating">Estimating finish time…</string>
+</resources>

@@ -13,6 +13,7 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jellyfin.mobile.app.AppPreferences
 import org.jellyfin.mobile.data.entity.ServerEntity
+import org.jellyfin.mobile.imagesync.ImageStores
 import timber.log.Timber
 import java.io.File
 import java.io.FilterInputStream
@@ -20,6 +21,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun webViewImageCacheDirectory(context: Context) = File(context.cacheDir, "webview_image_cache")
 
@@ -27,6 +29,7 @@ class WebViewImageCache(
     context: Context,
     private val baseOkHttpClient: OkHttpClient,
     private val appPreferences: AppPreferences,
+    private val synced: ImageStores,
 ) {
     private val cacheDir = webViewImageCacheDirectory(context)
     private val lock = Any()
@@ -35,22 +38,51 @@ class WebViewImageCache(
     private var diskCache: Cache? = null
     private var httpClient: OkHttpClient? = null
 
+    val enabled get() = appPreferences.webViewImageCacheMaxSizeMb > 0
+    private val hits = AtomicLong()
+    private val network = AtomicLong()
+    private val revalidated = AtomicLong()
+    private val failures = AtomicLong()
+
+    fun stats() = org.json.JSONObject()
+        .put("enabled", appPreferences.webViewImageCacheMaxSizeMb > 0)
+        .put("bytes", getCacheSizeBytes())
+        .put("hits", hits.get())
+        .put("network", network.get())
+        .put("revalidated", revalidated.get())
+        .put("failures", failures.get())
+
     fun warmUp() {
         val cache = getClient()?.cache ?: return
         runCatching { cache.initialize() }
             .onFailure { Timber.w(it, "Failed to warm up WebView image cache") }
     }
 
-    fun intercept(request: WebResourceRequest, server: ServerEntity): WebResourceResponse? {
+    fun intercept(request: WebResourceRequest, server: ServerEntity, user: String? = null): WebResourceResponse? {
         if (!shouldCache(request, server)) return null
+        synced.intercept(server, user, request.url)?.let {
+            hits.incrementAndGet()
+            return it
+        }
         val client = getClient() ?: return null
 
-        val okRequest = buildRequest(request)
+        // OkHttp includes the fragment in its disk key but sends only path and query.
+        // Older Web clients and Bookshelf use the local account row as their namespace.
+        val account = user ?: "local-${appPreferences.currentUserId}"
+        if (account.isEmpty()) return null
+        val okRequest = buildRequest(request, "${server.id}-$account")
         return try {
             val response = client.newCall(okRequest).execute()
+            if (response.networkResponse != null) {
+                network.incrementAndGet()
+                if (response.networkResponse?.code == 304) revalidated.incrementAndGet()
+            } else if (response.cacheResponse != null) {
+                hits.incrementAndGet()
+            }
             buildWebResourceResponse(response)
         } catch (e: IOException) {
-            Timber.w(e, "WebView image cache request failed for %s", request.url)
+            failures.incrementAndGet()
+            Timber.w(e, "WebView image cache request failed")
             null
         }
     }
@@ -61,6 +93,10 @@ class WebViewImageCache(
 
     fun clear() = synchronized(lock) {
         cookieCache.clear()
+        hits.set(0)
+        network.set(0)
+        revalidated.set(0)
+        failures.set(0)
         val cache = diskCache
         if (cache != null) {
             runCatching { cache.evictAll() }
@@ -129,9 +165,9 @@ class WebViewImageCache(
     private fun effectivePort(uri: Uri, scheme: String): Int =
         uri.port.takeIf { it != -1 } ?: if (scheme == "https") DEFAULT_HTTPS_PORT else DEFAULT_HTTP_PORT
 
-    private fun buildRequest(request: WebResourceRequest): Request {
+    private fun buildRequest(request: WebResourceRequest, scope: String): Request {
         val urlString = request.url.toString()
-        val builder = Request.Builder().url(urlString)
+        val builder = Request.Builder().url(urlString.substringBefore('#') + "#" + scope)
         var acceptHeader: String? = null
         var hasCookie = false
 
@@ -140,7 +176,10 @@ class WebViewImageCache(
             if (lowerName !in SKIPPED_REQUEST_HEADERS) {
                 when (lowerName) {
                     "accept" -> acceptHeader = value
-                    "cookie" -> hasCookie = true
+                    "cookie" -> {
+                        hasCookie = true
+                        builder.header(name, value)
+                    }
                     else -> builder.header(name, value)
                 }
             }
@@ -151,7 +190,7 @@ class WebViewImageCache(
             ?: DEFAULT_ACCEPT_HEADER
         builder.header("Accept", resolvedAccept)
         if (!hasCookie) {
-            getCookies(urlString)?.takeIf { it.isNotBlank() }?.let { cookie ->
+            getCookies(urlString, scope)?.takeIf { it.isNotBlank() }?.let { cookie ->
                 builder.header("Cookie", cookie)
             }
         }
@@ -160,11 +199,11 @@ class WebViewImageCache(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun getCookies(url: String): String? {
+    private fun getCookies(url: String, scope: String): String? {
         val uri = url.toUri()
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
-        val originKey = "$scheme://$host:${effectivePort(uri, scheme)}"
+        val originKey = "$scope:$scheme://$host:${effectivePort(uri, scheme)}"
         val nowMs = SystemClock.elapsedRealtime()
         cookieCache[originKey]?.takeIf { nowMs < it.expiresAtMs }?.let { return it.cookie }
 

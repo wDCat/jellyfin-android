@@ -202,10 +202,10 @@
     <string name="pref_network_summary">自定义 hosts、SOCKS5 代理与 WebDAV 网盘</string>
     <string name="pref_video_summary">播放器类型、解码与媒体控制</string>
     <string name="pref_downloads_and_cache">下载与缓存</string>
-    <string name="pref_storage_summary">下载网络、保存位置与图片缓存</string>
+    <string name="pref_storage_summary">下载网络、保存位置与浏览缓存</string>
     <string name="pref_hosts_section">域名解析</string>
     <string name="pref_proxy_section">代理连接</string>
-    <string name="pref_image_cache">图片缓存</string>
+    <string name="pref_image_cache">浏览缓存</string>
     <string name="image_cache_clear_confirmation">确定清理所有已缓存的图片吗？下次查看时会重新下载。</string>
     <string name="image_cache_clear_action">清理</string>
     <string name="pref_category_network">网络</string>
@@ -354,7 +354,7 @@
     <string name="pref_clear_cache_on_startup_summary">应用进程启动时清理应用和 WebView 缓存。</string>
     <string name="pref_clear_cache_on_startup_disabled">已启用仅清理图片缓存，暂停全量清理。</string>
     <string name="pref_clear_only_image_cache_on_startup_title">冷启动时只清理图片缓存</string>
-    <string name="pref_clear_only_image_cache_on_startup_summary">每次冷启动时清理独立的图片缓存，保留其他缓存。</string>
+    <string name="pref_clear_only_image_cache_on_startup_summary">每次冷启动时清理图片缓存，保留其他缓存。</string>
     <string name="toast_startup_cache_cleared">缓存已清理</string>
     <string name="pref_webview_image_cache_max_size_title">图片缓存上限</string>
     <string name="webview_image_cache_disabled">禁用（使用 WebView 默认）</string>
@@ -456,4 +456,10 @@
     <string name="webdav_timeout">连接网盘超时。</string>
     <string name="webdav_request_error">读取网盘失败。</string>
     <string name="webdav_failed">WebDAV · %1$s · %2$s</string>
+    <string name="clear_page_cache">清理页面数据</string>
+    <string name="clear_page_cache_confirm">清理本站所有账号的页面缓存？将保留图片、登录状态和个人设置。</string>
+    <string name="clear_browsing_cache">清理全部浏览缓存</string>
+    <string name="clear_browsing_cache_confirm">清理本站页面数据、应用图片和 WebView HTTP 缓存？将保留登录状态和个人设置。</string>
+    <string name="browsing_cache_cleared">缓存已清理</string>
+    <string name="clear_cache_failed">未能确认清理结果，请打开 Jellyfin 网页后重试。</string>
 </resources>

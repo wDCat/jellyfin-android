@@ -30,6 +30,7 @@ import org.jellyfin.mobile.downloads.DownloadQueue
 import org.jellyfin.mobile.downloads.DownloadsViewModel
 import org.jellyfin.mobile.downloads.FileDownloader
 import org.jellyfin.mobile.events.ActivityEventHandler
+import org.jellyfin.mobile.imagesync.ImageStores
 import org.jellyfin.mobile.network.AppLocalProxy
 import org.jellyfin.mobile.network.AppProxySelector
 import org.jellyfin.mobile.network.CustomHosts
@@ -108,7 +109,8 @@ val applicationModule = module {
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
             .build()
     }
-    single { WebViewImageCache(androidApplication(), get(), get()) }
+    single { ImageStores(androidApplication(), get(), get()) }
+    single { WebViewImageCache(androidApplication(), get(), get(), get()) }
     single { StartupConnectionProbe(get(), get()) }
     single { StartupApiPrefetcher(get(), get(), get(), get()) }
     single { PermissionRequestHelper() }

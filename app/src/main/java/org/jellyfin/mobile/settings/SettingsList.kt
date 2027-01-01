@@ -24,6 +24,7 @@ import androidx.core.widget.NestedScrollView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.slider.Slider
 import com.google.android.material.slider.TickVisibilityMode
@@ -103,6 +104,36 @@ internal class SettingsList(
         bindRow(row.root, visible) {
             row.setSummary(summary())
             row.setEnabled(enabled())
+        }
+    }
+
+    fun progressStatus(
+        @StringRes titleRes: Int,
+        summary: () -> CharSequence,
+        active: () -> Boolean,
+        completed: () -> Int,
+        total: () -> Int,
+    ) {
+        val row = createRow(titleRes, group)
+        val indicator = LinearProgressIndicator(context).apply {
+            isVisible = false
+            contentDescription = context.getText(titleRes)
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        (row.summary.parent as LinearLayout).addView(indicator)
+        bindRow(row.root, { true }) {
+            row.setSummary(summary())
+            val max = total()
+            val indeterminate = max <= 0
+            if (indicator.isIndeterminate != indeterminate) {
+                indicator.isVisible = false
+                indicator.isIndeterminate = indeterminate
+            }
+            if (!indeterminate) {
+                indicator.max = max
+                indicator.setProgressCompat(completed().coerceIn(0, max), false)
+            }
+            indicator.isVisible = active()
         }
     }
 

@@ -41,6 +41,9 @@ abstract class JellyfinWebViewClient(
     private val startupApiPrefetcher: StartupApiPrefetcher,
 ) : WebViewClientCompat() {
 
+    @Volatile
+    internal var artworkUser: String? = null
+
     abstract fun onConnectedToWebapp()
 
     abstract fun onErrorReceived()
@@ -100,7 +103,7 @@ abstract class JellyfinWebViewClient(
                 }
                 null
             }
-            else -> startupApiPrefetcher.intercept(request, server) ?: imageCache.intercept(request, server)
+            else -> startupApiPrefetcher.intercept(request, server) ?: imageCache.intercept(request, server, artworkUser)
         }
     }
 
