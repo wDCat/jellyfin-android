@@ -590,6 +590,16 @@ class SettingsFragment : Fragment() {
             visible = videoProxyEnabled,
             onSelect = { appPreferences.videoProxyDecodingMode = it },
         )
+        toggle(
+            Constants.PREF_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK,
+            R.string.pref_video_proxy_force_hw_web_fallback_title,
+            summaryRes = R.string.pref_video_proxy_force_hw_web_fallback_summary,
+            default = AppPreferences.DEFAULT_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK,
+            visible = {
+                videoProxyEnabled() &&
+                    appPreferences.videoProxyDecodingMode == VideoDecodingMode.FORCE_HARDWARE
+            },
+        )
         addEnhancementSettings(videoProxyEnabled)
 
         slider(

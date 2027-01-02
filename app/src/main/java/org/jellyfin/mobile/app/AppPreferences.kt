@@ -319,6 +319,12 @@ class AppPreferences(context: Context) {
     val npuIgnoreFrameBudget: Boolean
         get() = sharedPreferences.getBoolean(Constants.PREF_NPU_IGNORE_FRAME_BUDGET, false)
 
+    val videoProxyForceHwWebFallback: Boolean
+        get() = sharedPreferences.getBoolean(
+            Constants.PREF_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK,
+            DEFAULT_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK,
+        )
+
     var videoProxyVolume: Int
         get() = sharedPreferences.getInt(Constants.PREF_VIDEO_PROXY_VOLUME, DEFAULT_VIDEO_PROXY_VOLUME)
             .coerceIn(0, MAX_VIDEO_PROXY_VOLUME)
@@ -351,6 +357,7 @@ class AppPreferences(context: Context) {
         get() = sharedPreferences.getString(Constants.PREF_SUBTITLE_BACKGROUND, "transparent") ?: "transparent"
 
     companion object {
+        const val DEFAULT_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK = true
         const val DEFAULT_VIDEO_PROXY_VOLUME = 100
         const val MAX_VIDEO_PROXY_VOLUME = 200
         const val DEFAULT_SUBTITLE_OFFSET = 24

@@ -71,6 +71,9 @@ class VideoProxyBridge(
     }
 
     @JavascriptInterface
+    fun isForceHardwareWebFallbackEnabled(): Boolean = appPreferences.videoProxyForceHwWebFallback
+
+    @JavascriptInterface
     fun setVolumeBoost(videoId: String, percent: Int) {
         if (percent !in 0..AppPreferences.MAX_VIDEO_PROXY_VOLUME) return
         videoProxyEventChannel.trySend(VideoProxyEvent.SetVolumeBoost(videoId, percent))

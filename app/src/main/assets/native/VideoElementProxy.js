@@ -52,8 +52,9 @@
     }
 
     let itemRequiresWebPlayer = false;
+    let hardwareFallbackKey = null;
     function requiresBrowserDecoder() {
-        return itemRequiresWebPlayer || !!enhancementEnabled();
+        return itemRequiresWebPlayer || hardwareFallbackKey !== null || !!enhancementEnabled();
     }
 
     let webPlaybackRequired = requiresBrowserDecoder();
@@ -66,6 +67,9 @@
             // stream, so both negotiation and source assignment use one policy.
             playbackItem = item;
             itemRequiresWebPlayer = requireWebPlayer;
+            if (!item?.Id || (hardwareFallbackKey && !hardwareFallbackKey.startsWith(normalizeId(item.Id) + ':'))) {
+                hardwareFallbackKey = null;
+            }
             webPlaybackRequired = requiresBrowserDecoder();
         },
         setPlaybackReloader(reload) {
@@ -159,6 +163,7 @@
     const pageId = Date.now().toString(36) + Math.random().toString(36).slice(2);
     const playbackContexts = new Map();
     const failedNativeSources = new Set();
+    const webFallbackSources = new Set();
     const transparentAncestors = new WeakMap();
 
     // --- Playback context capture via fetch interception ---
@@ -317,13 +322,14 @@
             const request = JSON.parse(body);
             const sourceId = request.MediaSourceId || new URL(url, document.baseURI).searchParams.get('MediaSourceId') ||
                 (normalizeId(currentPlaybackContext?.itemId) === normalizeId(itemId) ? currentPlaybackContext?.mediaSourceId : '');
-            if (failedNativeSources.has(playbackContextKey({ itemId, mediaSourceId: sourceId }))) {
+            const sourceKey = playbackContextKey({ itemId, mediaSourceId: sourceId });
+            if (failedNativeSources.has(sourceKey)) {
                 // Neither the platform decoder nor the browser may accept the original audio.
                 // Request fresh encoded streams instead of copying a failed track into HLS.
                 return JSON.stringify({ ...request, EnableDirectPlay: false, EnableDirectStream: false,
                     AllowVideoStreamCopy: false, AllowAudioStreamCopy: false });
             }
-            if (webPlaybackRequired || !bridge.isEnabled()) return body;
+            if (webPlaybackRequired || webFallbackSources.has(sourceKey) || !bridge.isEnabled()) return body;
             const profile = request.DeviceProfile;
             const nativeDirectPlayProfiles = codecCapabilities.nativeDirectPlayProfiles;
             if (!profile || !Array.isArray(nativeDirectPlayProfiles) || nativeDirectPlayProfiles.length === 0) return body;
@@ -1082,6 +1088,7 @@
             this._error = null;
             this._buffering = false;
             this._playing = false;
+            this._hardwareFallbackVideoId = null;
             
             // Whether the native ExoPlayer has been created for this video
             this._nativeCreated = false;
@@ -1260,8 +1267,10 @@
             this._seekCompletedAt = -Infinity;
             this._error = null;
             // A web retry after a native decode failure must keep its transcoded source.
+            const sourceKey = playbackContextKey(this._playbackContext);
+            this._webFallbackSource = false;
             const nativePlaybackAllowed = !webPlaybackRequired && this._playbackContext?.nativeVideoSupported !== false &&
-                !failedNativeSources.has(playbackContextKey(this._playbackContext));
+                !failedNativeSources.has(sourceKey) && !webFallbackSources.has(sourceKey);
             // Test only the selected source. A WebDAV placeholder may be wrapped in
             // a static stream or a transcode even when SupportsDirectPlay is false.
             const context = this._playbackContext;
@@ -1272,6 +1281,8 @@
             const resolveBlob = nativePlaybackAllowed && value.startsWith('blob:') && this._playbackContext && bridge.isEnabled();
             const direct = nativePlaybackAllowed && value && !value.startsWith('blob:') && !value.startsWith('data:') && bridge.shouldProxyUrl(value);
             if (!davSource && !resolveBlob && !direct) {
+                this._webFallbackSource = !!value && (webFallbackSources.has(sourceKey)
+                    || hardwareFallbackKey === (sourceKey || '__active__'));
                 this.nativeSet('src', value);
                 this.nativeSet('volume', this._volume);
                 this.nativeSet('muted', this._muted);
@@ -2002,6 +2013,9 @@
             // A source rejected by the previous decoder may now play. Allow the
             // rebuilt player to update the HTML clock and future sources to retry.
             failedNativeSources.clear();
+            webFallbackSources.clear();
+            hardwareFallbackKey = null;
+            webPlaybackRequired = requiresBrowserDecoder();
             for (const state of proxiedVideos.values()) {
                 if (state._error?.code === 3 || state._error?.code === 4) state._error = null;
             }
@@ -2104,9 +2118,36 @@
          */
         onError(videoId, errorCode, errorMessage, details) {
             const proxyState = proxiedVideos.get(videoId);
-            if (!proxyState) return;
+            if (!proxyState || proxyState._hardwareFallbackVideoId === videoId) return;
 
-            if (errorCode === 3 || errorCode === 4) {
+            const isHardwareDecodeFailure = details?.hardwareDecodeFailed === true;
+            if (isHardwareDecodeFailure) {
+                const fallbackEnabled = bridge.isForceHardwareWebFallbackEnabled?.() === true;
+                if (fallbackEnabled) {
+                    const key = playbackContextKey(proxyState._playbackContext);
+                    if (key) {
+                        webFallbackSources.add(key);
+                        while (webFallbackSources.size > 32) webFallbackSources.delete(webFallbackSources.values().next().value);
+                    }
+                    hardwareFallbackKey = key || '__active__';
+                    webPlaybackRequired = requiresBrowserDecoder();
+                    console.log('[VideoProxy] Hardware decoding failed, falling back to web player');
+                    if ((proxyState._playing || proxyState._readyState >= 1 || proxyState._src.startsWith('blob:')) &&
+                        typeof reloadPlayback === 'function') {
+                        // Jellyfin reads paused and currentTime from this proxy before replacing the source.
+                        // The source change releases the native player after that state has been captured.
+                        proxyState._hardwareFallbackVideoId = videoId;
+                        Promise.resolve(reloadPlayback()).catch(err => {
+                            console.warn('[VideoProxy] Could not reload stream for web fallback:', err);
+                        }).finally(() => {
+                            if (proxyState._hardwareFallbackVideoId === videoId) {
+                                proxyState._hardwareFallbackVideoId = null;
+                            }
+                        });
+                        return;
+                    }
+                }
+            } else if (errorCode === 3 || errorCode === 4) {
                 const key = playbackContextKey(proxyState._playbackContext);
                 if (key) {
                     failedNativeSources.add(key);
@@ -2555,6 +2596,7 @@
         const id = 'org.jellyfin.android.exoplayer';
         const performanceId = 'org.jellyfin.android.exoplayer.output';
         const sourceUrlLabel = label('Source URL', '实际 URL', '實際 URL');
+        const webDirectPlayLabel = label('Web fallback direct play', '回退Web直接播放', '回退Web直接播放');
         let urlDialog = null;
         let performancePublished = null;
         let lastWarning = -Infinity;
@@ -2762,10 +2804,21 @@
 
         // The HTML plugin still owns playback controls. Change only its stats
         // presentation, leaving player.name intact because Jellyfin uses it for selection.
-        function syncPlayerStats(active) {
-            const statsPanel = active ? visiblePanel() : null;
+        function syncPlayerStats(active, webFallback = false) {
+            const statsPanel = active || webFallback ? visiblePanel() : null;
+            const { nativeHidden, directPlaying } = browserStatsLabels?.() || {};
+            const summary = document.querySelector('#playbackStatsSummary');
+            if (summary && directPlaying) {
+                const from = webFallback ? directPlaying : webDirectPlayLabel;
+                const to = webFallback ? webDirectPlayLabel : directPlaying;
+                const text = summary.textContent;
+                if (text === from || text.startsWith(from + ' · ')) {
+                    summary.textContent = to + text.slice(from.length);
+                    summary.title = summary.textContent;
+                }
+            }
             for (const [element, names] of playerNameOverrides) {
-                if (!statsPanel?.contains(element)) {
+                if (!statsPanel?.contains(element) || names.webFallback !== webFallback) {
                     if (element.textContent === names.display) element.textContent = names.original;
                     playerNameOverrides.delete(element);
                 }
@@ -2775,7 +2828,7 @@
             // Match the web client's current translations, not row positions or values.
             // These HTML statistics do not describe the native decoder; its own section
             // supplies resolution, Surface size and actual rendered/dropped frame counts.
-            const labels = new Set(browserStatsLabels?.() || []);
+            const labels = new Set(active ? nativeHidden : []);
             const nextHidden = new Set();
             for (const row of playbackSection?.querySelectorAll('.playerStats-stat') || []) {
                 if (row.closest('.videoProxyPlaybackInfo, .playerStats-extensions')) continue;
@@ -2793,11 +2846,15 @@
                 hiddenBrowserStats.add(row);
             }
             if (!statsPanel) return;
+            const directSuffix = `(${directPlaying})`;
             for (const element of playbackSection.querySelectorAll('.playerStats-stat-value')) {
                 const original = element.textContent;
                 if (!/^Html Video Player(?=\s*\(|$)/.test(original)) continue;
-                const display = original.replace(/^Html Video Player/, 'Media3 ExoPlayer');
-                playerNameOverrides.set(element, { original, display });
+                if (webFallback && (!directPlaying || !original.endsWith(directSuffix))) continue;
+                const display = webFallback
+                    ? original.slice(0, -directSuffix.length) + `(${webDirectPlayLabel})`
+                    : original.replace(/^Html Video Player/, 'Media3 ExoPlayer');
+                playerNameOverrides.set(element, { original, display, webFallback });
                 element.textContent = display;
             }
         }
@@ -2853,8 +2910,12 @@
             if (suspended) return;
             if (integration) {
                 const { scope, visible } = playbackInfoState;
-                const proxy = scope && currentProxy(integration.getState());
-                syncPlayerStats(visible && !!proxy);
+                const state = integration.getState();
+                const proxy = scope && currentProxy(state);
+                const video = state?.videoElement;
+                const webFallback = video?.isConnected && !video._videoProxyState?.isProxied
+                    && video._videoProxyState?._webFallbackSource;
+                syncPlayerStats(visible && !!proxy, !!webFallback);
                 const owner = published || performancePublished;
                 if (owner && (owner.scope !== scope || owner.videoId !== proxy?.videoId)) clearPublished();
                 if (visible && proxy && !document.hidden) {

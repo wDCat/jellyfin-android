@@ -339,6 +339,8 @@
     <string name="video_decode_prefer_hardware_summary">硬解不可用或失败时，自动切换到软解。</string>
     <string name="video_decode_force_hardware">强制硬解</string>
     <string name="video_decode_force_hardware_summary">仅使用硬件解码器，设备不支持时可能无法播放。</string>
+    <string name="pref_video_proxy_force_hw_web_fallback_title">无法硬解时自动回退网页播放器</string>
+    <string name="pref_video_proxy_force_hw_web_fallback_summary">硬件解码不可用或失败时，自动切换回网页播放器播放。</string>
     <string name="pref_video_proxy_volume_title">网页播放器音量</string>
     <string name="pref_video_proxy_volume_summary">拖动即时生效，独立于系统音量。超过 100% 可放大声音。</string>
     <string name="pref_video_proxy_volume_value">%1$d%%</string>

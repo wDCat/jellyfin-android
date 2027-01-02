@@ -68,11 +68,13 @@ internal fun buildVideoProxyErrorDetails(
     softwareFallback: Boolean,
     error: PlaybackException? = null,
     unselectedVideoTracks: List<String> = emptyList(),
+    hardwareDecodeFailed: Boolean = false,
 ): JSONObject = JSONObject().apply {
     put("backend", "android-exoplayer-proxy")
     put("reason", reason)
     put("decodingMode", decodingMode)
     put("softwareFallback", softwareFallback)
+    if (hardwareDecodeFailed) put("hardwareDecodeFailed", true)
     put("playbackState", debug.playbackState)
     if (debug.sourceUrl.isNotEmpty()) put("sourceUrl", playbackInfoUrl(debug.sourceUrl))
     listOf(

@@ -25,6 +25,8 @@
     <string name="video_decode_prefer_hardware_summary">硬解無法使用或失敗時，自動切換至軟解。</string>
     <string name="video_decode_force_hardware">強制硬解</string>
     <string name="video_decode_force_hardware_summary">僅使用硬體解碼器，裝置不支援時可能無法播放。</string>
+    <string name="pref_video_proxy_force_hw_web_fallback_title">無法硬解時自動回退網頁播放器</string>
+    <string name="pref_video_proxy_force_hw_web_fallback_summary">硬體解碼無法使用或失敗時，自動切換回網頁播放器播放。</string>
     <string name="pref_video_player_type_title">影片播放器類型</string>
     <string name="pref_web_media_session_title">系統媒體控制項</string>
     <string name="pref_web_media_session_summary">在 Android 通知欄媒體區域和鎖定畫面顯示 Jellyfin 網頁端的播放進度和控制按鈕。</string>

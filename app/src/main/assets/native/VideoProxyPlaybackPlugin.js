@@ -6,9 +6,11 @@ export class VideoProxyPlaybackPlugin {
         this.id = 'videoproxyplayback';
         this.type = 'preplayintercept';
         this.priority = -1;
-        window.VideoProxy?.setBrowserStatsLabels(() => [
-            'LabelStreamType', 'LabelPlayerSizes', 'LabelPlaybackQuality'
-        ].map(key => globalize.translate(key).trim()));
+        window.VideoProxy?.setBrowserStatsLabels(() => ({
+            nativeHidden: ['LabelStreamType', 'LabelPlayerSizes', 'LabelPlaybackQuality']
+                .map(key => globalize.translate(key).trim()),
+            directPlaying: globalize.translate('DirectPlaying').trim()
+        }));
     }
 
     async intercept(options) {

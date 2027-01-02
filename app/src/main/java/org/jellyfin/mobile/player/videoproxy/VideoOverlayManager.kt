@@ -93,6 +93,9 @@ class VideoOverlayManager(
                 callJavaScript("onDecodingModeChanged")
                 players.values.forEach { it.updateDecodingMode(mode) }
             }
+            Constants.PREF_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK -> {
+                callJavaScript("onDecodingModeChanged")
+            }
             Constants.PREF_VIDEO_PROXY_VOLUME -> {
                 val volume = appPreferences.videoProxyVolume
                 players.values.forEach { it.setIndependentVolume(volume) }

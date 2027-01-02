@@ -886,6 +886,7 @@ class VideoProxyPlayer(
             decodingMode = effectiveMode,
             softwareFallback = fallbackToSoftware,
             error = error,
+            hardwareDecodeFailed = decodingMode == VideoDecodingMode.FORCE_HARDWARE && isRetryableDecodeError(error),
         )
         callback.onError(videoId, errorCode, safeMessage, details)
     }
@@ -980,6 +981,7 @@ class VideoProxyPlayer(
                 decodingMode = effectiveMode.name,
                 softwareFallback = fallbackToSoftware,
                 unselectedVideoTracks = unselectedTracks,
+                hardwareDecodeFailed = effectiveMode == VideoDecodingMode.FORCE_HARDWARE,
             )
             player?.stop()
             callback.onError(videoId, 4, "No compatible video decoder for $effectiveMode", details)
