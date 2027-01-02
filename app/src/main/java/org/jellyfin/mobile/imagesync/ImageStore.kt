@@ -37,7 +37,7 @@ class ImageStores(context: Context, private val prefs: AppPreferences, private v
         ImageStore(File(root, it))
     }
 
-    internal fun intercept(server: ServerEntity, user: String?, url: Uri): WebResourceResponse? {
+    internal fun intercept(server: ServerEntity, user: String?, url: Uri): SyncedArtwork? {
         if (user == "" || prefs.currentServerId != server.id || !root.exists()) return null
         val row = prefs.currentUserId ?: return null
         if (user != null && (!itemId.matches(user) || !File(root, "art-${server.id}-$row-$user").exists())) return null
@@ -55,8 +55,33 @@ class ImageStores(context: Context, private val prefs: AppPreferences, private v
     }
 }
 
+internal data class SyncedArtwork(val response: WebResourceResponse, val fallback: Boolean = false)
 internal data class SyncStats(val count: Long, val bytes: Long, val last: Long, val pending: String?)
 internal data class Transfer(val row: Long, val key: String, val url: String)
+private data class FallbackCandidate(val maxDimension: Int, val bytes: Long, val path: String, val mime: String)
+
+private val dimensionParams = setOf("fillwidth", "fillheight", "maxwidth", "height")
+
+private fun queryParam(key: String, name: String): String? {
+    val query = key.substringAfter('?', "")
+    if (query.isEmpty()) return null
+    val prefix = "$name="
+    return query.split('&').firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+}
+
+private fun variantMaxDimension(key: String): Int {
+    val query = key.substringAfter('?', "")
+    if (query.isEmpty()) return Int.MAX_VALUE
+    var max = 0
+    for (part in query.split('&')) {
+        val name = part.substringBefore('=')
+        if (name in dimensionParams) {
+            val value = part.substringAfter('=', "").toIntOrNull()
+            if (value != null && value > max) max = value
+        }
+    }
+    return if (max > 0) max else Int.MAX_VALUE
+}
 
 internal class ImageStore(val dir: File) {
     // This lock covers the worker and destructive UI actions, never WebView reads.
@@ -86,15 +111,58 @@ internal class ImageStore(val dir: File) {
         SyncStats(it.getLong(0), it.getLong(1), meta("last")?.toLong() ?: 0L, meta("pending"))
     }
 
-    fun open(key: String): WebResourceResponse? =
+    fun open(key: String): SyncedArtwork? {
         db.rawQuery("SELECT path,mime,bytes FROM files WHERE k=?", arrayOf(key)).use {
-            if (!it.moveToFirst()) return null
-            val file = File(dir, it.getString(0))
-            if (file.length() != it.getLong(2)) return null
-            WebResourceResponse(
-                it.getString(1), null, 200, "OK", mapOf("Cache-Control" to "no-store"), file.inputStream(),
-            )
+            if (it.moveToFirst()) {
+                openFile(it.getString(0), it.getString(1), it.getLong(2))?.let { response ->
+                    return SyncedArtwork(response, fallback = false)
+                }
+            }
         }
+        return openLargestFallback(key)
+    }
+
+    private fun openLargestFallback(key: String): SyncedArtwork? {
+        val prefix = key.substringBefore('?')
+        val id = prefix.substringBefore('/')
+        val tag = queryParam(key, "tag") ?: return null
+        val matchPrefix = "$prefix?"
+        val candidates = db.rawQuery(
+            "SELECT k,path,mime,bytes FROM files WHERE id=? ORDER BY bytes DESC",
+            arrayOf(id),
+        ).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val rowKey = rows.getString(0)
+                    if (rowKey.startsWith(matchPrefix) && queryParam(rowKey, "tag") == tag) {
+                        add(
+                            FallbackCandidate(
+                                maxDimension = variantMaxDimension(rowKey),
+                                bytes = rows.getLong(3),
+                                path = rows.getString(1),
+                                mime = rows.getString(2),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return candidates
+            .sortedWith(compareByDescending<FallbackCandidate> { it.maxDimension }.thenByDescending { it.bytes })
+            .firstNotNullOfOrNull { candidate ->
+                openFile(candidate.path, candidate.mime, candidate.bytes)?.let { response ->
+                    SyncedArtwork(response, fallback = true)
+                }
+            }
+    }
+
+    private fun openFile(path: String, mime: String, bytes: Long): WebResourceResponse? {
+        val file = File(dir, path)
+        if (file.length() != bytes) return null
+        return WebResourceResponse(
+            mime, null, 200, "OK", mapOf("Cache-Control" to "no-store"), file.inputStream(),
+        )
+    }
 
     fun removePartialFiles() {
         dir.listFiles { file -> file.extension == "part" }?.forEach { it.delete() }

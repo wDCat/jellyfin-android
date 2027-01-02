@@ -62,7 +62,7 @@ class WebViewImageCache(
         if (!shouldCache(request, server)) return null
         synced.intercept(server, user, request.url)?.let {
             hits.incrementAndGet()
-            return it
+            return it.response
         }
         val client = getClient() ?: return null
 
