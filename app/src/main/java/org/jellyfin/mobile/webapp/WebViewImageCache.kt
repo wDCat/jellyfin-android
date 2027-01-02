@@ -40,6 +40,7 @@ class WebViewImageCache(
 
     val enabled get() = appPreferences.webViewImageCacheMaxSizeMb > 0
     private val hits = AtomicLong()
+    private val fallbacks = AtomicLong()
     private val network = AtomicLong()
     private val revalidated = AtomicLong()
     private val failures = AtomicLong()
@@ -48,6 +49,7 @@ class WebViewImageCache(
         .put("enabled", appPreferences.webViewImageCacheMaxSizeMb > 0)
         .put("bytes", getCacheSizeBytes())
         .put("hits", hits.get())
+        .put("fallbacks", fallbacks.get())
         .put("network", network.get())
         .put("revalidated", revalidated.get())
         .put("failures", failures.get())
@@ -62,6 +64,7 @@ class WebViewImageCache(
         if (!shouldCache(request, server)) return null
         synced.intercept(server, user, request.url)?.let {
             hits.incrementAndGet()
+            if (it.fallback) fallbacks.incrementAndGet()
             return it.response
         }
         val client = getClient() ?: return null
@@ -94,6 +97,7 @@ class WebViewImageCache(
     fun clear() = synchronized(lock) {
         cookieCache.clear()
         hits.set(0)
+        fallbacks.set(0)
         network.set(0)
         revalidated.set(0)
         failures.set(0)
