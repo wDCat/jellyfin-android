@@ -313,12 +313,6 @@ class AppPreferences(context: Context) {
             remove(Constants.PREF_VIDEO_PROXY_HARDWARE_DECODING)
         }
 
-    val npuEnhancementEnabled: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_NPU_ENHANCEMENT, false)
-
-    val npuIgnoreFrameBudget: Boolean
-        get() = sharedPreferences.getBoolean(Constants.PREF_NPU_IGNORE_FRAME_BUDGET, false)
-
     val videoProxyForceHwWebFallback: Boolean
         get() = sharedPreferences.getBoolean(
             Constants.PREF_VIDEO_PROXY_FORCE_HW_WEB_FALLBACK,

@@ -50,10 +50,8 @@ import org.jellyfin.mobile.network.Socks5Proxy
 import org.jellyfin.mobile.network.webdav.WebDavMountStore
 import org.jellyfin.mobile.player.VideoDecodingMode
 import org.jellyfin.mobile.player.videoproxy.GpuBenchmark
-import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkPreset
-import org.jellyfin.mobile.player.videoproxy.NpuBenchmarkTier
-import org.jellyfin.mobile.player.videoproxy.NpuRuntime
-import org.jellyfin.mobile.player.videoproxy.OverlayTrial
+import org.jellyfin.mobile.player.videoproxy.GpuBenchmarkPreset
+import org.jellyfin.mobile.player.videoproxy.GpuBenchmarkTier
 import org.jellyfin.mobile.settings.SettingsList.Option
 import org.jellyfin.mobile.utils.Constants
 import org.jellyfin.mobile.utils.extensions.addFragment
@@ -655,55 +653,31 @@ class SettingsFragment : Fragment() {
     }
 
     private fun SettingsList.addEnhancementSettings(videoProxyEnabled: () -> Boolean) {
-        val npuAvailable by lazy { NpuRuntime.available }
-        val enhancementSettingsVisible = { videoProxyEnabled() && OverlayTrial.available }
-        val npuSettingsVisible = { enhancementSettingsVisible() && npuAvailable }
-        toggle(
-            Constants.PREF_NPU_ENHANCEMENT,
-            R.string.pref_npu_enhancement_title,
-            summaryRes = R.string.pref_npu_enhancement_summary,
-            visible = enhancementSettingsVisible,
-            enabled = { npuAvailable },
-            summaryDisabledRes = R.string.pref_npu_enhancement_unavailable,
-        )
-        toggle(
-            Constants.PREF_NPU_IGNORE_FRAME_BUDGET,
-            R.string.pref_npu_ignore_budget_title,
-            summaryRes = R.string.pref_npu_ignore_budget_summary,
-            visible = { npuSettingsVisible() && appPreferences.npuEnhancementEnabled },
-        )
-
-        val deviceSummary by lazy { NpuRuntime.summary(requireContext()) }
         var runningTest: Int? = null
         var benchmarkCancelling = false
         var model = "anime4k/Upscale/CNNx2S"
-        var preset = NpuBenchmarkPreset("A", NpuBenchmarkTier.FAST)
+        var preset = GpuBenchmarkPreset("A", GpuBenchmarkTier.FAST)
         var outputChoice = 0
         var size = Size(960, 540)
         var fps = 24f
         val sizes = listOf(Size(128, 72), Size(640, 360), Size(960, 540), Size(1280, 720), Size(1920, 1080))
         val frameRates = listOf(23.976f, 24f, 25f, 30f, 50f, 60f)
         fun resolutionLabel(value: Size) = "${value.width}×${value.height}"
-        fun addBenchmark(@StringRes title: Int, isPreset: Boolean, gpu: Boolean = false) = action(
+        fun addBenchmark(@StringRes title: Int, isPreset: Boolean) = action(
             title,
             summary = {
                 when {
-                    runningTest == title && benchmarkCancelling -> getText(R.string.npu_bench_cancelling)
-                    runningTest == title -> getText(R.string.npu_bench_running)
-                    gpu -> getText(if (isPreset) R.string.pref_gpu_bench_preset_summary else R.string.pref_gpu_bench_single_summary)
-                    isPreset -> getText(R.string.pref_npu_bench_preset_summary)
-                    else -> deviceSummary
+                    runningTest == title && benchmarkCancelling -> getText(R.string.gpu_bench_cancelling)
+                    runningTest == title -> getText(R.string.gpu_bench_running)
+                    isPreset -> getText(R.string.pref_gpu_bench_preset_summary)
+                    else -> getText(R.string.pref_gpu_bench_single_summary)
                 }
             },
-            visible = { if (gpu) videoProxyEnabled() && GpuBenchmark.available else npuSettingsVisible() },
+            visible = { videoProxyEnabled() && GpuBenchmark.available },
             enabled = { runningTest == null },
         ) {
             val context = requireContext().applicationContext
-            val models = when {
-                isPreset -> emptyList()
-                gpu -> GpuBenchmark.modelIds(context)
-                else -> NpuRuntime.modelIds(context)
-            }
+            val models = if (isPreset) emptyList() else GpuBenchmark.modelIds(context)
             val modes = if (isPreset) GpuBenchmark.presets(context).map { it.mode }.distinct() else emptyList()
             if (models.isEmpty() && modes.isEmpty()) return@action
             val dialog = newDialog(title)
@@ -727,27 +701,27 @@ class SettingsFragment : Fragment() {
                 return spinner
             }
             val targetPicker = if (isPreset) {
-                picker(R.string.npu_bench_preset, modes.map { getString(R.string.npu_bench_mode_name, it) }, modes.indexOf(preset.mode))
+                picker(R.string.gpu_bench_preset, modes.map { getString(R.string.gpu_bench_mode_name, it) }, modes.indexOf(preset.mode))
             } else {
-                picker(R.string.npu_bench_model, models, models.indexOf(model))
+                picker(R.string.gpu_bench_model, models, models.indexOf(model))
             }
-            val tiers = NpuBenchmarkTier.entries
-            val tierPicker = if (isPreset) picker(R.string.npu_bench_tier, tiers.map { getString(it.label) }, preset.tier.ordinal) else null
-            val sizePicker = picker(R.string.npu_bench_resolution, sizes.map(::resolutionLabel), sizes.indexOf(size))
+            val tiers = GpuBenchmarkTier.entries
+            val tierPicker = if (isPreset) picker(R.string.gpu_bench_tier, tiers.map { getString(it.label) }, preset.tier.ordinal) else null
+            val sizePicker = picker(R.string.gpu_bench_resolution, sizes.map(::resolutionLabel), sizes.indexOf(size))
             val outputs: List<Pair<String, (Size) -> Size?>> = listOf(
-                getString(R.string.npu_bench_double_input) to { _: Size -> null },
-                getString(R.string.npu_bench_same_input) to { input: Size -> input },
+                getString(R.string.gpu_bench_double_input) to { _: Size -> null },
+                getString(R.string.gpu_bench_same_input) to { input: Size -> input },
             ) + listOf(Size(1280, 720), Size(1920, 1080), Size(2560, 1440), Size(3840, 2160)).map { output ->
                 resolutionLabel(output) to { _: Size -> output }
             }
-            val outputPicker = if (isPreset) picker(R.string.npu_bench_output_resolution, outputs.map { it.first }, outputChoice) else null
-            val fpsPicker = picker(R.string.npu_bench_fps, frameRates.map { it.toString().removeSuffix(".0") }, frameRates.indexOf(fps))
+            val outputPicker = if (isPreset) picker(R.string.gpu_bench_output_resolution, outputs.map { it.first }, outputChoice) else null
+            val fpsPicker = picker(R.string.gpu_bench_fps, frameRates.map { it.toString().removeSuffix(".0") }, frameRates.indexOf(fps))
             showDialog(dialog.setView(scrollable(content))
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.npu_bench_run) { _, _ ->
+                .setPositiveButton(R.string.gpu_bench_run) { _, _ ->
                     val selectedIndex = targetPicker.selectedItemPosition
                     if (tierPicker != null) {
-                        preset = NpuBenchmarkPreset(modes[selectedIndex], tiers[tierPicker.selectedItemPosition])
+                        preset = GpuBenchmarkPreset(modes[selectedIndex], tiers[tierPicker.selectedItemPosition])
                     } else {
                         model = models[selectedIndex]
                     }
@@ -761,17 +735,15 @@ class SettingsFragment : Fragment() {
                     refresh()
                     viewLifecycleOwner.lifecycleScope.launch {
                         try {
-                            val report = runWithNpuProgress(
+                            val report = runWithGpuBenchmarkProgress(
                                 newDialog(title),
                                 show = ::showDialog,
                                 onCancel = {
                                     benchmarkCancelling = true
                                     refresh()
                                 },
-                                initialPhase = if (gpu) R.string.gpu_bench_preparing else R.string.npu_bench_compiling,
                             ) { onProgress ->
-                                val benchmark = if (gpu) GpuBenchmark::benchmark else NpuRuntime::benchmark
-                                benchmark(context, model, size.width, size.height, 3, fps, preset.takeIf { isPreset },
+                                GpuBenchmark.benchmark(context, model, size.width, size.height, 3, fps, preset.takeIf { isPreset },
                                     presetOutput, onProgress)
                             }
                             showDialog(
@@ -788,10 +760,8 @@ class SettingsFragment : Fragment() {
                 }
             )
         }
-        addBenchmark(R.string.pref_npu_bench_single_title, isPreset = false)
-        addBenchmark(R.string.pref_npu_bench_preset_title, isPreset = true)
-        addBenchmark(R.string.pref_gpu_bench_single_title, isPreset = false, gpu = true)
-        addBenchmark(R.string.pref_gpu_bench_preset_title, isPreset = true, gpu = true)
+        addBenchmark(R.string.pref_gpu_bench_single_title, isPreset = false)
+        addBenchmark(R.string.pref_gpu_bench_preset_title, isPreset = true)
     }
 
     private fun SettingsList.addExternalPlayerSetting() {

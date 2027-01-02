@@ -1,6 +1,5 @@
 package org.jellyfin.mobile.player.videoproxy
 
-import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -151,18 +150,12 @@ class VideoProxyPlayer(
     private val volumeProcessor = VideoProxyVolumeProcessor()
     private var player: ExoPlayer? = null
     private val performance = VideoProxyPerformance()
-    private class EnhancementSample {
-        @Volatile var npu: JSONObject? = null
-    }
     private class EnhancementConfig(
         val plan: String,
-        val useNpu: Boolean,
-        val ignoreNpuBudget: Boolean,
-        val status: (String, String?, Int, JSONObject?) -> Unit,
+        val status: EffectStatus,
     )
 
-    @Volatile private var enhancementSample = EnhancementSample()
-    private var lastEnhancement: EnhancementConfig? = null
+    @Volatile private var lastEnhancement: EnhancementConfig? = null
     private var videoGraphPrimed = false
     private var decodingMode = decodingMode
     private var fallbackToSoftware = false
@@ -672,13 +665,10 @@ class VideoProxyPlayer(
         }
     }
 
-    fun setEnhancement(
-        plan: String, useNpu: Boolean, ignoreNpuBudget: Boolean, status: (String, String?, Int, JSONObject?) -> Unit,
-    ) {
-        lastEnhancement = if (plan.isEmpty()) null else EnhancementConfig(plan, useNpu, ignoreNpuBudget, status)
-        val sample = EnhancementSample()
-        enhancementSample = sample
-        val needsGraph = plan.isNotEmpty() && OverlayTrial.available
+    fun setEnhancement(plan: String, status: EffectStatus) {
+        val config = if (plan.isEmpty()) null else EnhancementConfig(plan, status)
+        lastEnhancement = config
+        val needsGraph = config != null && OverlayTrial.available
         if (needsGraph != videoGraphPrimed) {
             videoGraphPrimed = needsGraph
             if (player != null) {
@@ -688,16 +678,12 @@ class VideoProxyPlayer(
         }
         if (!needsGraph) return
         player?.let {
-            OverlayTrial.apply(it, plan, useNpu, ignoreNpuBudget, compilationActivity = context as? Activity) {
-                    state, reason, fps, diagnostics ->
-                if (enhancementSample !== sample) return@apply
-                sample.npu = diagnostics?.optJSONObject("npu")
+            OverlayTrial.apply(it, plan) { state, reason, fps, diagnostics ->
+                if (lastEnhancement !== config) return@apply
                 status(state, reason, fps, diagnostics)
             }
         }
     }
-
-    fun npuPlaybackInfo(): JSONObject? = enhancementSample.npu
 
     fun resetPerformanceSubscription(enabled: Boolean) = performance.resetSubscription(enabled)
 
@@ -945,7 +931,7 @@ class VideoProxyPlayer(
         newPlayer.volume = volume
         newPlayer.playbackParameters = playbackParameters
         lastEnhancement?.let { config ->
-            setEnhancement(config.plan, config.useNpu, config.ignoreNpuBudget, config.status)
+            setEnhancement(config.plan, config.status)
         }
 
         newPlayer.playWhenReady = playWhenReady

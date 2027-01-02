@@ -18,8 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.ApiClientController
-import org.jellyfin.mobile.settings.npuDialogBuilder
-import org.jellyfin.mobile.settings.runWithNpuProgress
+import org.jellyfin.mobile.settings.gpuBenchmarkDialogBuilder
+import org.jellyfin.mobile.settings.runWithGpuBenchmarkProgress
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.videosApi
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
@@ -55,24 +55,17 @@ class OverlayTrialActivity : ComponentActivity() {
         viewport.addView(subs)
         viewport.addView(web)
         setContentView(frame)
-        val gpuBenchmark = intent.getBooleanExtra("gpuBench", false)
-        if (gpuBenchmark || intent.getBooleanExtra("npuBench", false)) {
-            val logLabel = if (gpuBenchmark) "gpuBench" else "npuBench"
+        if (intent.getBooleanExtra("gpuBench", false)) {
             lifecycleScope.launch {
                 try {
-                    val title = if (gpuBenchmark) R.string.pref_gpu_bench_title else R.string.pref_npu_bench_title
-                    val builder = npuDialogBuilder(this@OverlayTrialActivity).setTitle(title)
-                    val tier = NpuBenchmarkTier.entries.firstOrNull { it.id == intent.getStringExtra("tier") } ?: NpuBenchmarkTier.FAST
-                    val preset = intent.getStringExtra("preset")?.let { NpuBenchmarkPreset(it, tier) }
+                    val builder = gpuBenchmarkDialogBuilder(this@OverlayTrialActivity).setTitle(R.string.pref_gpu_bench_title)
+                    val tier = GpuBenchmarkTier.entries.firstOrNull { it.id == intent.getStringExtra("tier") } ?: GpuBenchmarkTier.FAST
+                    val preset = intent.getStringExtra("preset")?.let { GpuBenchmarkPreset(it, tier) }
                     val targetWidth = intent.getIntExtra("targetWidth", 0)
                     val targetHeight = intent.getIntExtra("targetHeight", 0)
                     val presetOutput = if (targetWidth in 16..3840 && targetHeight in 16..2160) Size(targetWidth, targetHeight) else null
-                    val report = runWithNpuProgress(
-                        builder,
-                        initialPhase = if (gpuBenchmark) R.string.gpu_bench_preparing else R.string.npu_bench_compiling,
-                    ) { onProgress ->
-                        val benchmark = if (gpuBenchmark) GpuBenchmark::benchmark else NpuRuntime::benchmark
-                        benchmark(
+                    val report = runWithGpuBenchmarkProgress(builder) { onProgress ->
+                        GpuBenchmark.benchmark(
                             applicationContext, intent.getStringExtra("model"),
                             intent.getIntExtra("width", 960), intent.getIntExtra("height", 540),
                             intent.getIntExtra("samples", 3),
@@ -80,13 +73,13 @@ class OverlayTrialActivity : ComponentActivity() {
                             preset,
                             presetOutput,
                         ) { completed, total ->
-                            Log.i(OverlayTrial.TAG, "${logLabel}Progress ${completed ?: "compiling"}/$total")
+                            Log.i(OverlayTrial.TAG, "gpuBenchProgress ${completed ?: "compiling"}/$total")
                             onProgress(completed, total)
                         }
                     }
-                    Log.i(OverlayTrial.TAG, "$logLabel\n$report")
+                    Log.i(OverlayTrial.TAG, "gpuBench\n$report")
                 } catch (cancelled: CancellationException) {
-                    Log.i(OverlayTrial.TAG, "$logLabel cancelled")
+                    Log.i(OverlayTrial.TAG, "gpuBench cancelled")
                     throw cancelled
                 } finally {
                     finish()

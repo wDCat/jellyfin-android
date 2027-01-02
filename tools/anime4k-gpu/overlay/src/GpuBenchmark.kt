@@ -35,23 +35,23 @@ internal object GpuBenchmark {
     private fun loadPresets(context: Context): JSONObject =
         JSONObject(context.assets.open("models/presets.json").bufferedReader().use { it.readText() })
 
-    fun presets(context: Context): List<NpuBenchmarkPreset> {
+    fun presets(context: Context): List<GpuBenchmarkPreset> {
         val catalog = loadPresets(context)
         return catalog.keys().asSequence().flatMap { mode ->
-            NpuBenchmarkTier.entries.asSequence()
+            GpuBenchmarkTier.entries.asSequence()
                 .filter { catalog.getJSONObject(mode).has(it.id) }
-                .map { NpuBenchmarkPreset(mode, it) }
+                .map { GpuBenchmarkPreset(mode, it) }
         }.toList()
     }
 
-    fun presetEffects(context: Context, preset: NpuBenchmarkPreset): List<String> {
+    fun presetEffects(context: Context, preset: GpuBenchmarkPreset): List<String> {
         val effects = loadPresets(context).optJSONObject(preset.mode)?.optJSONArray(preset.tier.id) ?: return emptyList()
         return List(effects.length(), effects::getString)
     }
 
     suspend fun benchmark(
         context: Context, modelId: String?, width: Int, height: Int, sampleCount: Int, fps: Float,
-        preset: NpuBenchmarkPreset?, presetOutput: Size?,
+        preset: GpuBenchmarkPreset?, presetOutput: Size?,
         onProgress: suspend (Int?, Int) -> Unit,
     ): String = lock.withLock {
         if (!available) return@withLock context.getString(R.string.gpu_bench_unavailable)
@@ -76,7 +76,7 @@ internal object GpuBenchmark {
 
     @OptIn(UnstableApi::class)
     private suspend fun measure(
-        context: Context, modelId: String, input: Size, warmSamples: Int, fps: Float, preset: NpuBenchmarkPreset?,
+        context: Context, modelId: String, input: Size, warmSamples: Int, fps: Float, preset: GpuBenchmarkPreset?,
         presetOutput: Size?, onProgress: suspend (Int?, Int) -> Unit,
     ): String {
         require(input.width in 16..1920 && input.height in 16..1080 && warmSamples in 1..10 && fps in 1f..240f)
@@ -85,7 +85,6 @@ internal object GpuBenchmark {
         val scale = if (preset == null) loadMenuModelCatalog(context).getJSONObject(modelId).getInt("scale") else 2
         val output = presetOutput ?: Size(input.width * scale, input.height * scale)
         val plan = MenuPlan(JSONObject()
-            .put("accelerator", "gpu")
             .put("effects", JSONArray(effects.map { JSONObject().put("id", it) }))
             .put("target", JSONObject().put("width", output.width).put("height", output.height)))
         val total = warmSamples + 1
@@ -113,7 +112,7 @@ internal object GpuBenchmark {
             GlUtil.checkGlError()
             var failure: String? = null
             val started = System.nanoTime()
-            val program = MenuGpuEffect(plan, fps, fixture = false, ignoreNpuBudget = true, compilationActivity = null) { state, reason, _, _ ->
+            val program = MenuGpuEffect(plan, fps, fixture = false) { state, reason, _, _ ->
                 if (state == "error") failure = reason ?: "GPU rendering failed"
             }.toGlShaderProgram(context, useHdr = false)
             val times = try {
@@ -143,28 +142,28 @@ internal object GpuBenchmark {
             }
             val (setup, frames) = times
             val samples = frames.drop(1).sorted()
-            val budget = playbackFrameBudgetNs(fps)
+            val budget = (750_000_000.0 / fps).toLong()
             val p50 = (samples[(warmSamples - 1) / 2] + samples[warmSamples / 2]) / 2
             val inBudget = samples.count { it <= budget }
-            val verdict = if (frames.first() <= budget && inBudget == warmSamples) R.string.npu_bench_passed
-                else R.string.npu_bench_over_budget
+            val verdict = if (frames.first() <= budget && inBudget == warmSamples) R.string.gpu_bench_passed
+                else R.string.gpu_bench_over_budget
             val name = preset?.displayName(context) ?: modelId
             buildString {
                 appendLine(context.getString(R.string.gpu_bench_device, renderer))
-                appendLine(context.getString(R.string.npu_bench_preset_target, name, output.width, output.height))
+                appendLine(context.getString(R.string.gpu_bench_preset_target, name, output.width, output.height))
                 appendLine(context.getString(
-                    R.string.npu_bench_report_budget, input.width, input.height, fps.toString().removeSuffix(".0"), millis(budget), warmSamples,
+                    R.string.gpu_bench_report_budget, input.width, input.height, fps.toString().removeSuffix(".0"), millis(budget), warmSamples,
                 ))
                 appendLine()
                 if (preset != null) {
                     appendLine(stages.joinToString(" → ") { stage ->
-                        plan.effectId(stage) ?: context.getString(R.string.npu_bench_linear_resize, stage.size.width, stage.size.height)
+                        plan.effectId(stage) ?: context.getString(R.string.gpu_bench_linear_resize, stage.size.width, stage.size.height)
                     })
                 }
                 appendLine(context.getString(verdict))
                 appendLine(context.getString(R.string.gpu_bench_setup, millis(setup)))
                 appendLine(context.getString(
-                    R.string.npu_bench_frame_times, millis(frames.first()), millis(p50),
+                    R.string.gpu_bench_frame_times, millis(frames.first()), millis(p50),
                     millis(samples[ceil(warmSamples * 0.95).toInt() - 1]), inBudget, warmSamples,
                 ))
                 appendLine()

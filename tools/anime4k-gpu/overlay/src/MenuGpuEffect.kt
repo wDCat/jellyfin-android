@@ -1,6 +1,5 @@
 package org.jellyfin.mobile.player.videoproxy
 
-import android.app.Activity
 import android.content.Context
 import android.opengl.GLES20 as GL
 import android.util.Log
@@ -34,13 +33,6 @@ internal fun loadMenuModelCatalog(context: Context) =
 
 internal data class MenuStage(val effectIndex: Int?, val size: Size)
 
-internal data class HybridStages(
-    val before: List<MenuStage>,
-    val models: List<String>,
-    val after: List<MenuStage>,
-    val inputSize: Size,
-)
-
 /** Only bundled GLSL is executable. Web supplies effect IDs, dimensions and numerical CRT settings. */
 internal class MenuPlan(data: JSONObject) {
     private val effects = data.getJSONArray("effects")
@@ -48,7 +40,6 @@ internal class MenuPlan(data: JSONObject) {
     val width = dimensions.getInt("width")
     val height = dimensions.getInt("height")
     val monitorGpu = data.optString("monitor") == "gpu"
-    val useNpu = data.optString("accelerator") == "npu"
     private val effectIds = List(effects.length()) { effects.getJSONObject(it).getString("id") }
     val singleCnn = effectIds.singleOrNull() == "anime4k/Upscale/CNNx2S"
     init {
@@ -84,18 +75,6 @@ internal class MenuPlan(data: JSONObject) {
         }
         if (current != target) append(null, target)
         return stages
-    }
-
-    fun hybrid(context: Context, input: Size, stages: List<MenuStage>): HybridStages? {
-        val candidates = stages.map { stage ->
-            stage.effectIndex?.let(effectIds::get)?.takeIf { NpuRuntime.hasGraph(context, it) }
-        }
-        val first = candidates.indexOfFirst { it != null }
-        if (first == -1) return null
-        // Keep intermediate resizes and GPU-only effects in their original order.
-        val models = candidates.drop(first).takeWhile { it != null }.filterNotNull()
-        return HybridStages(stages.take(first), models, stages.drop(first + models.size),
-            stages.getOrNull(first - 1)?.size ?: input)
     }
 
     fun effectId(stage: MenuStage): String? = stage.effectIndex?.let(effectIds::get)
@@ -152,19 +131,16 @@ internal class MenuGpuEffect(
     private val plan: MenuPlan,
     private val sourceFps: Float?,
     private val fixture: Boolean,
-    private val ignoreNpuBudget: Boolean,
-    private val compilationActivity: Activity?,
     private val status: EffectStatus,
 ) : GlEffect {
     fun outputFailed() = status("error", "EnhancementFrameFailed", 0, null)
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): BaseGlShaderProgram =
-        Program(context, useHdr, plan, sourceFps, fixture, ignoreNpuBudget, compilationActivity, status)
+        Program(context, useHdr, plan, sourceFps, fixture, status)
 
     private class Program(
         val context: Context, val hdr: Boolean, val plan: MenuPlan, val sourceFps: Float?,
-        val fixture: Boolean, ignoreNpuBudget: Boolean,
-        val compilationActivity: Activity?, val status: EffectStatus,
+        val fixture: Boolean, val status: EffectStatus,
     ) : BaseGlShaderProgram(hdr, 1) {
         private val copy = GlProgram("attribute vec4 pos; varying vec2 uv; void main(){gl_Position=pos;uv=pos.xy*.5+.5;}",
             "precision highp float; varying vec2 uv; uniform sampler2D src; void main(){gl_FragColor=texture2D(src,uv);}").apply {
@@ -175,20 +151,9 @@ internal class MenuGpuEffect(
         private var height = 0
         private var handle = 0L
         private var fast: GpuProgram? = null
-        private var npu: NpuChain? = null
-        private var transfer: NpuFrameTransfer? = null
-        private var npuPreparation: NpuPreparation? = null
-        private var npuFallback: NpuStatus? = null
-        private var lastNpuStatus: NpuStatus? = null
         private var layout = emptyList<MenuStage>()
-        private var hybrid: HybridStages? = null
-        private var npuPre = 0L
-        private val npuPreTarget = IntArray(2)
-        private var npuPost = 0L
         private var stats: GpuFrameStats? = null
-        private var gpuStats: GpuFrameStats? = null
         private val waitsForGpu = fixture || plan.monitorGpu
-        private val budgetNs = if (ignoreNpuBudget) null else playbackFrameBudgetNs(sourceFps)
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
             reset()
@@ -205,18 +170,7 @@ internal class MenuGpuEffect(
                 require(plan.width <= max[0] && plan.height <= max[0]) { "EnhancementResolutionLimit" }
                 val input = Size(width, height)
                 layout = plan.layout(context, input, max[0])
-                val selection = if (plan.useNpu && (compilationActivity != null || fixture)) {
-                    plan.hybrid(context, input, layout)
-                } else null
-                hybrid = selection
-                if (plan.useNpu && selection == null) npuFallback = NpuStatus.UNAVAILABLE
                 configureGpu(started)
-                if (selection != null) {
-                    npuPreparation = NpuRuntime.prepare(
-                        context, selection.models, selection.inputSize.width, selection.inputSize.height, max[0], budgetNs,
-                        compilationActivity,
-                    )
-                }
                 return Size(plan.width, plan.height)
             } catch (e: Exception) {
                 fail(e)
@@ -224,43 +178,6 @@ internal class MenuGpuEffect(
                 fail(e)
             }
             return Size(width, height)
-        }
-
-        private fun activateNpu(chain: NpuChain, selection: HybridStages, started: Long): Boolean {
-            npu = chain
-            val input = selection.inputSize
-            try {
-                transfer = NpuFrameTransfer(input.width, input.height, chain.outWidth, chain.outHeight)
-                if (selection.before.isNotEmpty()) {
-                    npuPre = PlaceboNative.create(plan.compile(context, selection.before))
-                    check(npuPre != 0L) { "EnhancementCompileFailed" }
-                }
-                if (selection.after.isNotEmpty()) {
-                    npuPost = PlaceboNative.create(plan.compile(context, selection.after))
-                    check(npuPost != 0L) { "EnhancementCompileFailed" }
-                }
-                if (npuPre != 0L) {
-                    GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING, framebuffer, 0)
-                    try {
-                        npuPreTarget[0] = GlUtil.createTexture(input.width, input.height, false)
-                        npuPreTarget[1] = GlUtil.createFboForTexture(npuPreTarget[0])
-                        check(GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) == GL.GL_FRAMEBUFFER_COMPLETE)
-                    } finally {
-                        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer[0])
-                    }
-                }
-                stats = GpuFrameStats(
-                    if (npuPre == 0L && npuPost == 0L) "NNAPI" else "NNAPI + libplacebo · OpenGL ES",
-                    NpuRuntime.probe().optString("device"),
-                    "${width}×$height → ${plan.width}×${plan.height}", layout.size, waitsForGpu, started, sourceFps,
-                )
-                return true
-            } catch (e: Exception) {
-                Log.w(OverlayTrial.TAG, "NPU output initialization failed", e)
-                npuFallback = NpuStatus.FAILED
-                releaseNpu()
-                return false
-            }
         }
 
         private fun configureGpu(started: Long) {
@@ -279,7 +196,6 @@ internal class MenuGpuEffect(
                 GL.glGetString(GL.GL_RENDERER), "${width}×$height → ${plan.width}×${plan.height}",
                 stages, waitsForGpu, started, sourceFps,
             )
-            gpuStats = stats
         }
 
         private fun fail(e: Throwable) {
@@ -290,66 +206,7 @@ internal class MenuGpuEffect(
         }
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-            val selection = hybrid
-            if (selection != null) npuPreparation?.take()?.let { prepared ->
-                GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING, framebuffer, 0)
-                val outputFramebuffer = framebuffer[0]
-                try {
-                    activateNpu(prepared, selection, System.nanoTime())
-                } finally {
-                    GlUtil.focusFramebufferUsingCurrentContext(outputFramebuffer, plan.width, plan.height)
-                }
-            }
             val start = System.nanoTime()
-            val chain = npu
-            val frameTransfer = transfer
-            if (chain != null && frameTransfer != null && selection != null) {
-                try {
-                    val input = selection.inputSize
-                    val sourceTexture = if (npuPre == 0L) inputTexId else {
-                        GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING, framebuffer, 0)
-                        try {
-                            check(PlaceboNative.draw(npuPre, inputTexId, width, height, npuPreTarget[1], input.width, input.height))
-                        } finally {
-                            GlUtil.focusFramebufferUsingCurrentContext(framebuffer[0], plan.width, plan.height)
-                        }
-                        npuPreTarget[0]
-                    }
-                    val rgba = frameTransfer.read(sourceTexture)
-                    val output = chain.run(rgba, input.width, input.height)
-                    frameTransfer.upload(output)
-                    if (npuPost == 0L) {
-                        frameTransfer.draw()
-                    } else {
-                        GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING, framebuffer, 0)
-                        check(PlaceboNative.draw(npuPost, frameTransfer.texture, chain.outWidth, chain.outHeight,
-                            framebuffer[0], plan.width, plan.height))
-                    }
-                    if (waitsForGpu) GL.glFinish()
-                    val end = System.nanoTime()
-                    if (fixture) {
-                        Log.i(OverlayTrial.TAG, "npuFrame pts=$presentationTimeUs execMs=${chain.executeNs / 1e6} totalNs=${end - start}")
-                    }
-                    recordFrame(start, end)
-                    if (budgetNs != null && end - start > budgetNs) {
-                        npuFallback = NpuStatus.OVER_BUDGET
-                        releaseNpu()
-                    }
-                    return
-                } catch (e: Exception) {
-                    Log.w(OverlayTrial.TAG, "NPU frame failed, falling back to GPU", e)
-                    npuFallback = NpuStatus.FAILED
-                    releaseNpu()
-                    status("suspended", "NpuUnavailable", 0, null)
-                    try {
-                        if (gpuStats == null) configureGpu(start)
-                    } catch (error: Exception) {
-                        fail(error)
-                    } catch (error: LinkageError) {
-                        fail(error)
-                    }
-                }
-            }
             if (fast != null || handle != 0L) {
                 try {
                     val program = fast
@@ -361,7 +218,7 @@ internal class MenuGpuEffect(
                     if (waitsForGpu) GL.glFinish()
                     val end = System.nanoTime()
                     if (fixture) Log.i(OverlayTrial.TAG, "menuFrame pts=$presentationTimeUs totalNs=${end - start}")
-                    recordFrame(start, end)
+                    stats?.record(start, end, status)
                     return
                 } catch (e: Exception) {
                     fail(e)
@@ -373,50 +230,12 @@ internal class MenuGpuEffect(
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
         }
 
-        private fun recordFrame(start: Long, end: Long) {
-            val chain = npu
-            val npuStatus = if (!plan.useNpu) null else if (chain != null) NpuStatus.ACTIVE
-                else npuFallback ?: npuPreparation?.rejection ?: npuPreparation?.phase ?: NpuStatus.CHECKING
-            stats?.record(start, end, refreshMetadata = npuStatus != lastNpuStatus) { state, reason, fps, details ->
-                if (npuStatus != null && details != null) {
-                    details.put("npu", JSONObject().put("status", npuStatus.id).apply {
-                        if (budgetNs == null) put("ignoreBudget", true)
-                        if (chain != null) put("models", chain.models)
-                    })
-                }
-                lastNpuStatus = npuStatus
-                status(state, reason, fps, details)
-            }
-        }
-
         private fun reset() {
-            releaseNpu()
-            npuFallback = null
-            lastNpuStatus = null
-            hybrid = null
             fast?.release()
             fast = null
             if (handle != 0L) PlaceboNative.release(handle)
             handle = 0L
             stats = null
-            gpuStats = null
-        }
-
-        private fun releaseNpu() {
-            npuPreparation?.close()
-            npuPreparation = null
-            transfer?.release()
-            transfer = null
-            npu?.close()
-            npu = null
-            if (npuPre != 0L) PlaceboNative.release(npuPre)
-            npuPre = 0
-            if (npuPreTarget[0] != 0) GL.glDeleteTextures(1, npuPreTarget, 0)
-            if (npuPreTarget[1] != 0) GL.glDeleteFramebuffers(1, npuPreTarget, 1)
-            npuPreTarget.fill(0)
-            if (npuPost != 0L) PlaceboNative.release(npuPost)
-            npuPost = 0
-            stats = gpuStats
         }
 
         override fun release() {

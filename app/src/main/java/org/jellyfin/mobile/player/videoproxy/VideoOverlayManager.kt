@@ -100,8 +100,6 @@ class VideoOverlayManager(
                 val volume = appPreferences.videoProxyVolume
                 players.values.forEach { it.setIndependentVolume(volume) }
             }
-            Constants.PREF_NPU_ENHANCEMENT, Constants.PREF_NPU_IGNORE_FRAME_BUDGET ->
-                enhancementRequests.values.forEach(::applyEnhancement)
             else -> Unit
         }
     }
@@ -225,8 +223,7 @@ class VideoOverlayManager(
      */
     private fun applyEnhancement(event: VideoProxyEvent.SetEnhancement) {
         val player = players[event.videoId] ?: return
-        player.setEnhancement(event.plan, appPreferences.npuEnhancementEnabled, appPreferences.npuIgnoreFrameBudget) {
-                state, reason, fps, diagnostics ->
+        player.setEnhancement(event.plan) { state, reason, fps, diagnostics ->
             mainHandler.post {
                 if (!released && players[event.videoId] === player && enhancementRequests[event.videoId] === event) {
                     callJavaScript("onEnhancement", event.videoId, event.revision, state, reason, fps, diagnostics)
